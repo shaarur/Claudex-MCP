@@ -120,6 +120,49 @@ class BlockingWaitTests(unittest.TestCase):
                 self.assertEqual(stopped['status'], 'STOP')
                 self.assertEqual(q.status()['status'], 'STOPPED')
 
+    def test_stdio_wait_after_pass_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            g.git(root, 'init', '-q')
+            g.git(root, '-c', 'user.name=Test', '-c', 'user.email=test@localhost',
+                  '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline')
+            old_state = g.STATE
+            g.STATE = Path(tmp) / 'cc-handoff' / 'projects'
+            try:
+                g.create_task(str(root), 'phase', 'Implement example', ['Works'])
+                asyncio.run(self.exercise_after_pass(root, tmp))
+            finally:
+                g.STATE = old_state
+
+    async def exercise_after_pass(self, root, tmp):
+        env = dict(os.environ, LOCALAPPDATA=tmp)
+        params = StdioServerParameters(command=sys.executable,
+            args=['-X', 'utf8', str(Path(g.__file__).resolve())], env=env)
+        _, q = g.queue_for(str(root), 'phase')
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=30)) as session:
+                await session.initialize()
+                args = dict(project_path=str(root), task_id='phase')
+
+                async def wait(**extra):
+                    result = await session.call_tool('wait_for_instruction', dict(args, **extra))
+                    self.assertFalse(result.isError)
+                    return result.structuredContent or json.loads(result.content[0].text)
+
+                handled = (await wait(timeout_seconds=5))['instruction_id']
+                w = q.claim('worker', 'test')
+                q.report(w['lease_token'], 'first', {'head': g.git(root, 'rev-parse', 'HEAD').strip(), 'passed': True})
+                reviewer = q.claim('reviewer', 'test')
+                q.review(reviewer['lease_token'], reviewer['report_id'], 'PASS', {'Works': 'checked'}, '')
+                # After PASS the worker keeps waiting instead of returning immediately.
+                self.assertEqual((await wait(timeout_seconds=1, last_instruction_id=handled))['wait_result'], 'WAIT_TIMEOUT')
+                pending = asyncio.create_task(wait(timeout_seconds=10, last_instruction_id=handled))
+                await asyncio.sleep(0.5)
+                await session.call_tool('send_instruction', dict(args, prompt='Phase two: next feature'))
+                resumed = await pending
+                self.assertEqual((resumed['status'], resumed['instruction']), ('INSTRUCTION_READY', 'Phase two: next feature'))
+
 
 if __name__ == '__main__':
     unittest.main()

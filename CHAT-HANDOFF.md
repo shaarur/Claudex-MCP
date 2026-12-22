@@ -45,11 +45,14 @@ criteria and the current project plan.
 For continuous work, the worker calls `wait_for_instruction` after each
 review. It waits locally, without model calls, and returns
 `INSTRUCTION_READY` with the next instruction (with `repair=true` after a
-FAIL), or `NEEDS_HUMAN`, `AWAITING_HUMAN_APPROVAL` or `STOP`. Pass the
-`instruction_id` you handled last as `last_instruction_id` when reconnecting:
-an unchanged instruction returns `ALREADY_HANDLED` instead of being repeated,
-so a reconnect or retry never duplicates work. On `WAIT_TIMEOUT` nothing
-changed; call again with the same ID.
+FAIL), or `NEEDS_HUMAN`, `AWAITING_HUMAN_APPROVAL` or `STOP`. Every new
+instruction, including a repair after a failed report or a reviewer FAIL,
+gets a fresh `instruction_id`. Pass the `instruction_id` you handled last as
+`last_instruction_id` when reconnecting: an unchanged instruction returns
+`ALREADY_HANDLED` instead of being repeated, so a reconnect or retry never
+duplicates work. After a PASS the wait keeps blocking (`WAITING`) until a new
+instruction or STOP arrives. On `WAIT_TIMEOUT` nothing changed; call again
+with the same ID. Tasks created before instruction IDs still work.
 
 The planner (Codex) delivers new work with `send_instruction`, or asks the
 worker to exit with `stop=true`. An instruction is only accepted while the

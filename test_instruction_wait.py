@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,13 +28,47 @@ class InstructionWaitTests(unittest.TestCase):
         self.assertNotEqual(view['instruction_id'], token)
         self.assertEqual(self.q.instruction_status(token)['instruction'], 'Phase two: add tests')
 
-    def test_repair_after_fail_is_a_new_instruction(self):
+    def test_failed_report_repair_has_new_id(self):
+        handled = self.q.instruction_status()['instruction_id']
         w = self.q.claim('worker', 'worker')
         self.q.report(w['lease_token'], 'one', {'passed': False, 'errors': 'broken'})
-        view = self.q.instruction_status()
+        view = self.q.instruction_status(handled)
         self.assertTrue(view['repair'])
         self.assertIn('broken', view['instruction'])
         self.assertEqual(view['failure_count'], 1)
+        self.assertNotEqual(view['instruction_id'], handled)
+
+    def test_reviewer_fail_repair_has_new_id(self):
+        handled = self.q.instruction_status()['instruction_id']
+        w = self.q.claim('worker', 'worker')
+        self.q.report(w['lease_token'], 'one', {'passed': True})
+        r = self.q.claim('reviewer', 'reviewer')
+        self.q.review(r['lease_token'], r['report_id'], 'FAIL', {}, 'Add the docstring')
+        view = self.q.instruction_status(handled)
+        self.assertEqual((view['status'], view['instruction'], view['repair']),
+                         ('INSTRUCTION_READY', 'Add the docstring', True))
+        self.assertNotEqual(view['instruction_id'], handled)
+
+    def test_waiting_after_pass_blocks_until_new_instruction(self):
+        handled = self.q.instruction_status()['instruction_id']
+        w = self.q.claim('worker', 'worker')
+        self.q.report(w['lease_token'], 'one', {'passed': True})
+        r = self.q.claim('reviewer', 'reviewer')
+        self.q.review(r['lease_token'], r['report_id'], 'PASS', {'works': 'checked'}, '')
+        self.assertEqual(self.q.instruction_status(handled)['status'], 'WAITING')
+        fresh = self.q.send_instruction('Next phase')
+        view = self.q.instruction_status(handled)
+        self.assertEqual((view['status'], view['instruction']), ('INSTRUCTION_READY', 'Next phase'))
+        self.assertEqual(view['instruction_id'], fresh['instruction_id'])
+
+    def test_legacy_task_without_instruction_id(self):
+        with self.q.transaction() as (db, p):
+            p.pop('instruction_id')
+            db.execute('UPDATE phase SET data=? WHERE id=1', (json.dumps(p),))
+        self.assertEqual(self.q.instruction_status()['instruction'], 'First plan')
+        self.q.claim('worker', 'worker')
+        self.assertEqual(self.q.send_instruction(stop=True)['status'], 'IN_PROGRESS')
+        self.assertEqual(self.q.instruction_status()['status'], 'STOP')
 
     def test_stop_and_restart(self):
         self.q.send_instruction(stop=True)

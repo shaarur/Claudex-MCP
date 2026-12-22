@@ -92,9 +92,15 @@ class Queue:
         if p.get('stop_requested'):
             return dict(view, status='STOP')
         if p['status'] == 'INSTRUCTION_READY':
-            if current and current != last_instruction_id:
+            # A task from before instruction IDs exists: hand it out once rather than forever.
+            if current is None:
+                return dict(view, instruction=p.get('next_prompt'))
+            if current != last_instruction_id:
                 return dict(view, instruction=p.get('next_prompt'))
             return dict(view, status='ALREADY_HANDLED')
+        if p['status'] in ('PASSED', 'STOPPED'):
+            # Idle after success: keep waiting for new work instead of returning immediately.
+            return dict(view, status='WAITING')
         return view
 
     def send_instruction(self, prompt='', stop=False):
@@ -252,6 +258,8 @@ class Queue:
         p['failure_count'] += 1
         p['next_prompt'] = prompt
         p['status'] = 'NEEDS_HUMAN' if p['failure_count'] > p['max_retries'] else 'INSTRUCTION_READY'
+        if p['status'] == 'INSTRUCTION_READY':
+            self.new_instruction(p)
         self.clear_lease(p)
 
     @staticmethod

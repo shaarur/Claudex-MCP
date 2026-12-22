@@ -538,9 +538,10 @@ async def wait_for_instruction(project_path: str, task_id: str, last_instruction
     """Wait in one tool call for the next Codex instruction. No model calls are made while waiting.
 
     Returns INSTRUCTION_READY with the instruction (repair=true after a FAIL), or NEEDS_HUMAN,
-    AWAITING_HUMAN_APPROVAL or STOP. ALREADY_HANDLED means last_instruction_id is still the
-    current instruction. On WAIT_TIMEOUT nothing changed: call again with the same
-    last_instruction_id. Pass the instruction_id you received last time when reconnecting.
+    AWAITING_HUMAN_APPROVAL or STOP. Keeps waiting while the task is PASSED or STOPPED
+    (status WAITING) or the instruction is ALREADY_HANDLED. On WAIT_TIMEOUT nothing changed:
+    call again with the same last_instruction_id. Pass the instruction_id you received last
+    time when reconnecting.
     """
     if not 1 <= timeout_seconds <= 86400:
         raise QueueError('timeout_seconds must be between 1 and 86400')
@@ -548,7 +549,7 @@ async def wait_for_instruction(project_path: str, task_id: str, last_instruction
     deadline = time.monotonic() + timeout_seconds
     while True:
         view = await asyncio.to_thread(q.instruction_status, last_instruction_id)
-        if view['status'] != 'ALREADY_HANDLED':
+        if view['status'] not in ('ALREADY_HANDLED', 'WAITING'):
             return view
         remaining = deadline - time.monotonic()
         if remaining <= 0:
