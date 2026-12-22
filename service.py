@@ -141,13 +141,23 @@ def unregister_client(pid=None):
     """Drop this client; return how many other live MCP clients still use the dashboard."""
     pid = pid or os.getpid()
     (CLIENTS / str(pid)).unlink(missing_ok=True)
-    remaining = 0
+    return live_clients()
+
+
+def live_clients():
+    """Registered MCP clients that are still running, pruning the rest."""
+    count = 0
     for entry in CLIENTS.iterdir() if CLIENTS.is_dir() else []:
         if pid_alive(int(entry.stem)):
-            remaining += 1
+            count += 1
         else:
             entry.unlink(missing_ok=True)
-    return remaining
+    return count
+
+
+def owner_gone(follow):
+    """The supervisor exits only when its owner ended AND no other MCP client still uses it."""
+    return bool(follow) and not pid_alive(follow) and live_clients() == 0
 
 
 # --- lifecycle ---------------------------------------------------------------
@@ -247,7 +257,7 @@ def supervisor(port=PORT, exit_with=None):
         while not event.is_set():
             if read_status().get('stop_requested'):
                 break
-            if follow and not pid_alive(follow):
+            if owner_gone(follow):
                 break
             if child is None or child.poll() is not None:
                 if child is not None:
@@ -256,7 +266,7 @@ def supervisor(port=PORT, exit_with=None):
                     write_status(child_pid=None, crashes=restarts, last_crash_at=time.time())
                     if event.wait(pause):
                         break
-                    if read_status().get('stop_requested') or (follow and not pid_alive(follow)):
+                    if read_status().get('stop_requested') or owner_gone(follow):
                         break
                 with open(LOG, 'ab') as log:
                     child = subprocess.Popen([sys.executable, '-X', 'utf8', str(HERE / 'dashboard.py'),

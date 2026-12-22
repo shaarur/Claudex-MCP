@@ -374,7 +374,9 @@ border:1px solid var(--line);background:var(--surface)}
 @media (max-width:920px){.layout{grid-template-columns:1fr;padding:16px 14px 40px}
 nav{position:static;display:flex;flex-wrap:wrap;gap:6px;padding-bottom:4px}
 nav h2{display:none}nav a{font-size:13px;padding:5px 9px;max-width:100%}
-.top{padding:10px 14px}.timeline li{grid-template-columns:1fr}h1{font-size:21px}}
+nav a.project{display:none}nav.more a.project{display:flex}
+.top{padding:10px 14px}.timeline li{grid-template-columns:1fr}h1{font-size:21px}
+.panel{padding:14px 14px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 </style></head><body>
 <header class="top">
@@ -417,6 +419,12 @@ nav h2{display:none}nav a{font-size:13px;padding:5px 9px;max-width:100%}
   };
   apply(store.get('theme') || 'auto');
   buttons.forEach(b => b.addEventListener('click', () => apply(b.dataset.themeSet)));
+  // The projects list stays folded on narrow screens until asked for.
+  const toggle = document.querySelector('.projects-toggle');
+  if (toggle) toggle.addEventListener('click', () => {
+    const open = document.getElementById('dashboard-nav').classList.toggle('more');
+    toggle.setAttribute('aria-expanded', String(open));
+  });
   const stamp = __STAMP__, label = document.getElementById('stamp');
   let lastActivity = Date.now();
   ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(type =>
@@ -516,12 +524,16 @@ def _nav(projects, current=None, filter_name='all', approvals=0):
     links += '<h2 style="margin-top:16px">Projects</h2>'
     for p in projects:
         query = f'?key={_e(p["key"])}' + ('' if filter_name == 'all' else f'&amp;filter={_e(filter_name)}')
-        links += (f'<a href="/project{query}" title="{_e(p["label"])}"'
+        links += (f'<a class="project" href="/project{query}" title="{_e(p["label"])}"'
                   f'{" aria-current=page" if current == p["key"] else ""}>'
                   f'<span class="label">{_e(p["label"])}</span><span class="n">{_e(len(p["tasks"]))}</span></a>')
-    if not projects:
+    if projects:
+        # On narrow screens the rail shows only this toggle until it is opened.
+        links += (f'<button type="button" class="link projects-toggle" aria-expanded="false" '
+                  f'aria-controls="dashboard-nav">Projects ({_e(len(projects))})</button>')
+    else:
         links += '<div class="empty">No projects yet.</div>'
-    return f'<nav aria-label="Dashboard sections">{links}</nav>'
+    return f'<nav id="dashboard-nav" aria-label="Dashboard sections">{links}</nav>'
 
 
 def _page(body, nav, stamp):
@@ -599,10 +611,20 @@ def _health_panel(data):
         '<div class="empty">No review notifications recorded yet. '
         'Counts appear here once a report is submitted.</div>')
     agents = ''.join(f'<li>{_e(owner)} holds {_e(n)} lease(s)</li>' for owner, n in sorted(data['agents'].items()))
+    counts = data['totals']
+    total_tasks = sum(counts.values())
+    breakdown = ''.join(
+        f'<div class="hbar" style="color:var(--neutral)"><span>{_e(state)}</span>'
+        f'<span class="bar" role="img" aria-label="{_e(n)} of {_e(total_tasks)}">'
+        f'<span style="width:{round(100 * n / total_tasks)}%;background:var(--accent)"></span></span>'
+        f'<span class="mono">{_e(n)}</span></div>'
+        for state, n in sorted(counts.items(), key=lambda kv: -kv[1]))
     return (f'<section class="panel" id="health"><h2>MCP &amp; delivery health</h2>'
             f'<p class="muted">Delivery state of the latest review notification per task.</p>{health}'
             f'<h3>Active agents</h3>' + (f'<ul>{agents}</ul>' if agents else
-                                        '<div class="empty">No active leases.</div>') + '</section>')
+                                        '<div class="empty">No active leases.</div>')
+            + f'<h3>Tasks by state</h3>'
+            + (breakdown or '<div class="empty">No tasks in the queue.</div>') + '</section>')
 
 
 def _project_cards(data, root=None):

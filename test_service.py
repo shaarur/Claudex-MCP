@@ -9,6 +9,16 @@ from unittest.mock import patch
 
 import service
 
+real_pid_alive = service.pid_alive
+
+
+def service_service_alive(pid, live, owner):
+    """Real liveness, except fake test PIDs, and the owner is only live while it is in `live`."""
+    pid = int(pid)
+    if pid in live or pid == owner:
+        return pid in live
+    return real_pid_alive(pid)
+
 
 class ServiceTests(unittest.TestCase):
     def setUp(self):
@@ -17,7 +27,9 @@ class ServiceTests(unittest.TestCase):
         self.dir = Path(tmp.name) / 'dashboard'
         patches = [patch.object(service, 'DIR', self.dir), patch.object(service, 'LOCK', self.dir / 'dashboard.lock'),
                    patch.object(service, 'STATUS', self.dir / 'status.json'),
-                   patch.object(service, 'LOG', self.dir / 'dashboard.log')]
+                   patch.object(service, 'LOG', self.dir / 'dashboard.log'),
+                   # Isolate the client registry so the real supervisor loop sees only this test.
+                   patch.object(service, 'CLIENTS', self.dir / 'clients')]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -101,7 +113,8 @@ class ServiceTests(unittest.TestCase):
         # This test process is itself a registered MCP client at import time.
         me, mine, theirs = service.os.getpid(), 111111, other.pid
         # Leftover entries from a crashed run would skew the count; this run owns the directory.
-        for entry in service.CLIENTS.iterdir() if service.CLIENTS.is_dir() else []:
+        service.CLIENTS.mkdir(parents=True, exist_ok=True)
+        for entry in service.CLIENTS.iterdir():
             entry.unlink()
         (service.CLIENTS / str(me)).write_text('this run', encoding='utf-8')
         live = (me, mine, theirs)
@@ -124,6 +137,32 @@ class ServiceTests(unittest.TestCase):
                 result = service.shutdown(pid=theirs)
             stop.assert_called_once()
             self.assertTrue(result['stopped'])
+
+    def test_supervisor_outlives_its_owner_until_the_last_client_exits(self):
+        """The real supervisor loop, not a mock: two clients, then one exits, then the last."""
+        import threading
+        port = self.port()
+        owner = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])
+        first = owner.pid
+        second = 333333
+        live = {first, second}
+        # Registration uses the real registry; only the fake second client's liveness is patched.
+        with patch.object(service, 'pid_alive',
+                          side_effect=lambda pid: service_service_alive(pid, live, first)):
+            service.register_client(first)
+            service.register_client(second)
+            thread = threading.Thread(target=service.supervisor, args=(port, first), daemon=True)
+            thread.start()
+            self.assertTrue(service.wait_until(lambda: service.probe(port, timeout=0.5), 20))
+            owner.wait()  # the original MCP client exits
+            time.sleep(4)  # longer than the poll interval
+            self.assertTrue(thread.is_alive(), 'supervisor stopped while another client was registered')
+            self.assertTrue(service.probe(port, timeout=1), 'dashboard stopped serving')
+            # The last client exits: the supervisor now stops on its own.
+            live.discard(first)
+            live.discard(second)
+            thread.join(20)
+            self.assertFalse(thread.is_alive())
 
     def test_stale_client_registrations_are_pruned(self):
         gone = subprocess.Popen([sys.executable, '-c', 'pass'])
