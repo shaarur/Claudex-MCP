@@ -22,6 +22,13 @@ the reviewer consumed it.
 
 ## Delivery and review
 
+`submit_report` persists the report and schedules Codex notification in the
+background. Its `chat_notification` may initially be `sending`; call
+`wait_for_review` immediately in that case. The notification status records
+the eventual result. A queued message can still wait behind an active Codex
+turn. If the MCP process exits mid-send, recovery treats uncertain delivery
+conservatively to avoid duplicate reviews.
+
 The notification outbox records sending, queued, acknowledged (reviewer
 claimed), and completed (review submitted). A definitely unsent notification
 can retry up to three times with backoff while `wait_for_review` is active.

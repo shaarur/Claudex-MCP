@@ -110,6 +110,21 @@ class InstructionWaitTests(unittest.TestCase):
         self.assertEqual(self.q.review(r['lease_token'], r['report_id'], 'PASS', {'New goal': 'checked'}, '')['status'],
                          'PASSED')
 
+    def test_new_phase_uses_current_plan_and_image_requirements(self):
+        self.pass_first_phase()
+        with self.q.transaction() as (db, p):
+            p.update(plan_snapshot='old plan', plan_hash='old', plan_version=1,
+                     required_images=['old.png'], require_images=True)
+            db.execute('UPDATE phase SET data=? WHERE id=1', (json.dumps(p),))
+        self.q.send_instruction('New prompt', criteria=['new'], base_commit='abc123',
+                                context={'plan_snapshot': 'new plan', 'plan_hash': 'new', 'plan_version': 2})
+        p = self.q.status()
+        self.assertEqual((p['prompt'], p['plan_snapshot'], p['plan_hash'], p['plan_version']),
+                         ('New prompt', 'new plan', 'new', 2))
+        self.assertEqual((p['required_images'], p['require_images']), ([], False))
+        self.assertEqual((p['history'][-1]['plan_snapshot'], p['history'][-1]['required_images']),
+                         ('old plan', ['old.png']))
+
     def test_stop_and_restart(self):
         self.q.send_instruction(stop=True)
         self.assertEqual(self.q.instruction_status()['status'], 'STOP')

@@ -113,7 +113,8 @@ class Queue:
             return dict(view, status='WAITING')
         return view
 
-    def send_instruction(self, prompt='', stop=False, criteria=None, base_commit=None):
+    def send_instruction(self, prompt='', stop=False, criteria=None, base_commit=None,
+                         context=None, required_images=None, require_images=False):
         """Planner-side delivery to an idle task, or a stop request. A busy worker is never preempted.
 
         New work after a review is a fresh phase: pass criteria and the current Git
@@ -134,16 +135,21 @@ class Queue:
             if not prompt.strip():
                 raise QueueError('Provide the instruction')
             if p['status'] == 'PASSED':
-                if not criteria or len(set(criteria)) != len(criteria) or not base_commit:
+                if (not criteria or not all(c.strip() for c in criteria)
+                        or len(set(criteria)) != len(criteria) or not base_commit):
                     raise QueueError('New work after PASS needs explicit criteria and the current Git baseline')
                 previous = {k: p.get(k) for k in ('prompt', 'criteria', 'base_commit', 'failure_count', 'report_id',
-                                                'report', 'review', 'plan_hash', 'plan_version')}
+                                                'report', 'review', 'plan_snapshot', 'plan_hash', 'plan_version',
+                                                'required_images', 'require_images')}
                 p['history'] = (p.get('history') or []) + [previous]
                 p.update(criteria=list(criteria), base_commit=base_commit, failure_count=0, report_id=None,
                          report=None, review=None, fetched_images=[], evidence_only_review=False,
-                         evidence_review_used=False, expired_state=None)
+                         evidence_review_used=False, expired_state=None,
+                         required_images=list(required_images or []), require_images=require_images)
+                for key in ('plan_snapshot', 'plan_hash', 'plan_version'):
+                    p[key] = (context or {}).get(key)
                 p.pop('previous_evidence_review', None)
-            p.update(status='INSTRUCTION_READY', next_prompt=prompt[:4000], stop_requested=False)
+            p.update(status='INSTRUCTION_READY', prompt=prompt[:4000], next_prompt=prompt[:4000], stop_requested=False)
             p.pop('approval_reason', None)
             self.new_instruction(p)
             return self.save(db, p, 'New instruction from planner')

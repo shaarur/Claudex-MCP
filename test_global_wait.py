@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -31,8 +32,14 @@ class BlockingWaitTests(unittest.TestCase):
                 worker = q.claim('worker', 'test')
                 head = g.git(root, 'rev-parse', 'HEAD').strip()
                 args = (str(root), 'phase', worker['lease_token'], 'first', head, 'Done', 'Checked')
-                self.assertTrue(g.submit_report(*args)['chat_notification']['queued'])
-                self.assertTrue(g.submit_report(*args)['chat_notification']['queued'])
+                first = g.submit_report(*args)
+                second = g.submit_report(*args)
+                self.assertIn(first['chat_notification']['state'], ('sending', 'queued'))
+                self.assertIn(second['chat_notification']['state'], ('sending', 'queued'))
+                deadline = time.monotonic() + 5
+                while q.notification_status(first['report_id'])['state'] == 'sending' and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(q.notification_status(first['report_id'])['state'], 'queued')
                 notify.assert_called_once()
 
     def test_stdio_wait_and_concurrent_review(self):
@@ -155,6 +162,7 @@ class BlockingWaitTests(unittest.TestCase):
                 q.report(w['lease_token'], 'first', {'head': g.git(root, 'rev-parse', 'HEAD').strip(), 'passed': True})
                 reviewer = q.claim('reviewer', 'test')
                 q.review(reviewer['lease_token'], reviewer['report_id'], 'PASS', {'Works': 'checked'}, '')
+                g.bind_codex_thread(str(root), '12345678-1234-1234-1234-123456789abc', 'Updated agreed plan')
                 # After PASS the worker keeps waiting instead of returning immediately.
                 self.assertEqual((await wait(timeout_seconds=1, last_instruction_id=handled))['wait_result'], 'WAIT_TIMEOUT')
                 pending = asyncio.create_task(wait(timeout_seconds=10, last_instruction_id=handled))
@@ -166,6 +174,8 @@ class BlockingWaitTests(unittest.TestCase):
                 self.assertEqual((resumed['status'], resumed['instruction']), ('INSTRUCTION_READY', 'Phase two: next feature'))
                 self.assertEqual(q.status()['criteria'], ['next feature works'])
                 self.assertEqual(q.status()['base_commit'], g.git(root, 'rev-parse', 'HEAD').strip())
+                self.assertEqual(q.status()['plan_snapshot'], 'Updated agreed plan')
+                self.assertEqual(q.status()['prompt'], 'Phase two: next feature')
 
 
 if __name__ == '__main__':
