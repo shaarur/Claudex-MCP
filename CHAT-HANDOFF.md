@@ -40,6 +40,23 @@ Plans are versioned when the binding changes. New tasks retain their plan
 snapshot. Existing tasks without a snapshot continue to use their saved
 criteria and the current project plan.
 
+## Staying available between instructions
+
+For continuous work, the worker calls `wait_for_instruction` after each
+review. It waits locally, without model calls, and returns
+`INSTRUCTION_READY` with the next instruction (with `repair=true` after a
+FAIL), or `NEEDS_HUMAN`, `AWAITING_HUMAN_APPROVAL` or `STOP`. Pass the
+`instruction_id` you handled last as `last_instruction_id` when reconnecting:
+an unchanged instruction returns `ALREADY_HANDLED` instead of being repeated,
+so a reconnect or retry never duplicates work. On `WAIT_TIMEOUT` nothing
+changed; call again with the same ID.
+
+The planner (Codex) delivers new work with `send_instruction`, or asks the
+worker to exit with `stop=true`. An instruction is only accepted while the
+task is idle (`INSTRUCTION_READY`, `STOPPED` or `PASSED`); a busy worker is
+never preempted. STOP is a planner request, not owner approval, and never
+resumes a task that needs a human decision.
+
 ## Recovery and owner decisions
 
 `recover_task` recovers expired reviewer leases within the existing retry

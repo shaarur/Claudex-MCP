@@ -71,18 +71,24 @@ The old `cc-handoff` directory name remains for compatibility.
 - `get_handoff_status` reports timings, repair counts, plan version and
   notification state. No model is called for status or waiting. A queued
   Codex message can still wait behind an active writer.
+- `wait_for_instruction` keeps the worker available between phases. Each
+  instruction carries an `instruction_id`; a reconnect passes the last one
+  handled and gets `ALREADY_HANDLED` instead of a repeat. `send_instruction`
+  delivers planner instructions or a STOP to an idle task only. Timeout,
+  STOP and expired-lease recovery do not create tasks, claims or reports.
 
 ## Validation
 
 From this directory run:
 
 ```powershell
-python -m unittest -q test_v2 test_evidence_review test_images test_global_wait test_queue test_setup test_mcp test_runner test_trial
+python -m unittest -q test_v2 test_evidence_review test_images test_global_wait test_queue test_setup test_mcp test_runner test_trial test_dashboard test_instruction_wait
 ```
 
-The latest run passed 33 tests, including STDIO image transfer and simulated
-notification and recovery cases. Tests use temporary repositories and mocked
-notifications. Desktop delivery after a restart has not been proven end to end.
+The latest run passed 49 tests, including STDIO image transfer, STDIO
+instruction waiting (timeout, resume, STOP) and simulated notification and
+recovery cases. Tests use temporary repositories and mocked notifications.
+Desktop delivery after a restart has not been proven end to end.
 Python may emit a Pydantic lifespan warning during tests.
 
 ## Next work — local dashboard

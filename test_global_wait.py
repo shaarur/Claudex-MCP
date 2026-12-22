@@ -74,6 +74,52 @@ class BlockingWaitTests(unittest.TestCase):
                 payload = result.structuredContent or json.loads(result.content[0].text)
                 self.assertEqual(payload['status'], 'PASSED')
 
+    def test_stdio_instruction_wait_timeout_and_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            g.git(root, 'init', '-q')
+            g.git(root, '-c', 'user.name=Test', '-c', 'user.email=test@localhost',
+                  '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline')
+            old_state = g.STATE
+            g.STATE = Path(tmp) / 'cc-handoff' / 'projects'
+            try:
+                g.create_task(str(root), 'phase', 'Implement example', ['Works'])
+                asyncio.run(self.exercise_instructions(root, tmp))
+            finally:
+                g.STATE = old_state
+
+    async def exercise_instructions(self, root, tmp):
+        env = dict(os.environ, LOCALAPPDATA=tmp)
+        params = StdioServerParameters(command=sys.executable,
+            args=['-X', 'utf8', str(Path(g.__file__).resolve())], env=env)
+        _, q = g.queue_for(str(root), 'phase')
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=30)) as session:
+                await session.initialize()
+                args = dict(project_path=str(root), task_id='phase')
+
+                async def wait(**extra):
+                    result = await session.call_tool('wait_for_instruction', dict(args, **extra))
+                    self.assertFalse(result.isError)
+                    return result.structuredContent or json.loads(result.content[0].text)
+
+                first = await wait(timeout_seconds=5)
+                self.assertEqual((first['status'], first['instruction']), ('INSTRUCTION_READY', 'Implement example'))
+                self.assertEqual((await wait(timeout_seconds=1, last_instruction_id=first['instruction_id']))['wait_result'],
+                                 'WAIT_TIMEOUT')
+                pending = asyncio.create_task(wait(timeout_seconds=10, last_instruction_id=first['instruction_id']))
+                await asyncio.sleep(0.5)
+                sent = await session.call_tool('send_instruction', dict(args, prompt='Phase two: smaller scope'))
+                self.assertFalse(sent.isError)
+                second = await pending
+                self.assertEqual((second['status'], second['instruction'], second['repair']),
+                                 ('INSTRUCTION_READY', 'Phase two: smaller scope', False))
+                await session.call_tool('send_instruction', dict(args, stop=True))
+                stopped = await wait(timeout_seconds=5, last_instruction_id=second['instruction_id'])
+                self.assertEqual(stopped['status'], 'STOP')
+                self.assertEqual(q.status()['status'], 'STOPPED')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -25,6 +25,8 @@ mcp = FastMCP('Claudex Mcp', log_level='ERROR', instructions=(
     'Read get_project_context before working. The user binds a Codex chat with bind_codex_thread. '
     'After submit_report, check chat_notification. If delivered or queued, call wait_for_review once and wait for its result. If INSTRUCTION_READY, '
     'claim as worker again and follow next_prompt. Stop on PASSED or NEEDS_HUMAN. '
+    'To stay available for more planning instructions, call wait_for_instruction with the last '
+    'instruction_id; the planner sends new work with send_instruction. '
     'Reports are sent to the bound Codex chat for review. If delivery fails, stop and report the reason.'))
 
 
@@ -528,6 +530,41 @@ async def wait_for_review(project_path: str, task_id: str, timeout_seconds: int 
         if remaining <= 0:
             return dict(p, wait_result='WAIT_TIMEOUT')
         await asyncio.sleep(min(2, remaining))
+
+
+@mcp.tool()
+async def wait_for_instruction(project_path: str, task_id: str, last_instruction_id: str = '',
+                               timeout_seconds: int = 7200) -> dict:
+    """Wait in one tool call for the next Codex instruction. No model calls are made while waiting.
+
+    Returns INSTRUCTION_READY with the instruction (repair=true after a FAIL), or NEEDS_HUMAN,
+    AWAITING_HUMAN_APPROVAL or STOP. ALREADY_HANDLED means last_instruction_id is still the
+    current instruction. On WAIT_TIMEOUT nothing changed: call again with the same
+    last_instruction_id. Pass the instruction_id you received last time when reconnecting.
+    """
+    if not 1 <= timeout_seconds <= 86400:
+        raise QueueError('timeout_seconds must be between 1 and 86400')
+    _, q = await asyncio.to_thread(queue_for, project_path, task_id)
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        view = await asyncio.to_thread(q.instruction_status, last_instruction_id)
+        if view['status'] != 'ALREADY_HANDLED':
+            return view
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return dict(view, wait_result='WAIT_TIMEOUT')
+        await asyncio.sleep(min(2, remaining))
+
+
+@mcp.tool()
+def send_instruction(project_path: str, task_id: str, prompt: str = '', stop: bool = False) -> dict:
+    """Planner-side delivery of a new instruction to an idle task, or a stop request.
+
+    stop=true asks a waiting worker to exit; it is not owner approval. A busy worker
+    finishes its current step first.
+    """
+    _, q = queue_for(project_path, task_id)
+    return q.send_instruction(prompt, stop=stop)
 
 
 @mcp.tool()

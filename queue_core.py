@@ -67,7 +67,54 @@ class Queue:
                      lease_owner=None, lease_until=0, recovery_count=0)
             if metadata:
                 p.update(metadata)
+            self.new_instruction(p)
             return self.save(db, p, 'Created phase')
+
+    @staticmethod
+    def new_instruction(p):
+        """Each new instruction gets a fresh ID so a reconnected worker can skip work it already handled."""
+        p['instruction_after'] = p.get('instruction_id')
+        p['instruction_id'] = uuid.uuid4().hex
+        return p['instruction_id']
+
+    def instruction_status(self, last_instruction_id=''):
+        """The next instruction for a waiting worker, or the state that ends this wait."""
+        with self.connect() as db:
+            row = db.execute('SELECT data FROM phase WHERE id=1').fetchone()
+        p = json.loads(row[0]) if row else None
+        if not p:
+            return {'status': 'MISSING'}
+        current = p.get('instruction_id')
+        view = {'status': p['status'], 'instruction_id': current, 'phase_id': p.get('phase_id'),
+                'failure_count': p.get('failure_count', 0), 'max_retries': p.get('max_retries'),
+                'approval_reason': p.get('approval_reason'),
+                'repair': p['status'] == 'INSTRUCTION_READY' and p.get('failure_count', 0) > 0}
+        if p.get('stop_requested'):
+            return dict(view, status='STOP')
+        if p['status'] == 'INSTRUCTION_READY':
+            if current and current != last_instruction_id:
+                return dict(view, instruction=p.get('next_prompt'))
+            return dict(view, status='ALREADY_HANDLED')
+        return view
+
+    def send_instruction(self, prompt='', stop=False):
+        """Planner-side delivery to an idle task, or a stop request. A busy worker is never preempted."""
+        with self.transaction() as (db, p):
+            if not p:
+                raise QueueError('Create the task first')
+            if stop:
+                p['stop_requested'] = True
+                if p['status'] == 'INSTRUCTION_READY':
+                    p['status'] = 'STOPPED'
+                return self.save(db, p, 'Stop requested by planner')
+            if p['status'] not in ('INSTRUCTION_READY', 'STOPPED', 'PASSED'):
+                raise QueueError('Task is busy or waiting for a decision; deliver the instruction after it waits')
+            if not prompt.strip():
+                raise QueueError('Provide the instruction')
+            p.update(status='INSTRUCTION_READY', next_prompt=prompt[:4000], stop_requested=False)
+            p.pop('approval_reason', None)
+            self.new_instruction(p)
+            return self.save(db, p, 'New instruction from planner')
 
     def status(self):
         with self.transaction() as (_, p):
