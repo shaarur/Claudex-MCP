@@ -243,10 +243,20 @@ a{color:var(--info)}
 <main id="root">__BODY__</main>
 <script>
 const stamp = __STAMP__;
-document.getElementById('stamp').textContent =
-  'refreshed ' + new Date(stamp.generated_at * 1000).toLocaleTimeString() +
-  ' · next in ' + stamp.interval + 's';
-setTimeout(() => location.reload(), stamp.interval * 1000);
+const label = document.getElementById('stamp');
+let lastActivity = Date.now();
+['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(type =>
+  addEventListener(type, () => { lastActivity = Date.now(); }, {passive: true}));
+const show = note => label.textContent =
+  'refreshed ' + new Date(stamp.generated_at * 1000).toLocaleTimeString() + note;
+show(' · next in ' + stamp.interval + 's');
+setTimeout(function tick() {
+  const expanded = document.querySelectorAll('details[open]').length > 0;
+  const idle = Date.now() - lastActivity > 5000;
+  const why = document.hidden ? 'tab hidden' : expanded ? 'details open' : !idle ? 'interacting' : null;
+  if (why) { show(' · refresh paused (' + why + ')'); return setTimeout(tick, 1000); }
+  location.reload();
+}, stamp.interval * 1000);
 </script></body></html>"""
 
 

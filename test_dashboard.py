@@ -67,6 +67,14 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('&lt;b&gt;plan&lt;/b&gt;', page)
         self.assertNotIn('<b>plan</b>', page)
 
+    def test_refresh_pauses_while_reading(self):
+        page = dashboard.render_index(dashboard.collect(self.state))
+        # Auto-refresh waits for an idle page instead of reloading on a timer.
+        self.assertIn("details[open]", page)
+        self.assertIn('refresh paused', page)
+        self.assertIn('document.hidden', page)
+        self.assertNotIn('setTimeout(() => location.reload()', page)
+
     def serve(self):
         httpd = dashboard.serve(0, self.state)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
