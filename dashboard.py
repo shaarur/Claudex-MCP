@@ -332,9 +332,11 @@ border:1px solid currentColor;white-space:nowrap;font-weight:550;font-variant-nu
 .s-INSTRUCTION_READY,.s-IN_PROGRESS,.s-STOPPED{color:var(--neutral)}
 .counts{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
 .task{border-top:1px solid var(--line);padding:10px 0 12px}.task:first-of-type{border-top:0}
-.task summary{cursor:pointer;display:flex;gap:10px;align-items:center;flex-wrap:wrap;list-style:none}
+.task summary{cursor:pointer;display:flex;gap:10px;align-items:center;flex-wrap:wrap;list-style:none;min-width:0}
 .task summary::-webkit-details-marker{display:none}
-.task summary .title{font-weight:600}
+.task summary .title{font-weight:600;overflow-wrap:anywhere;min-width:0}
+.task summary .mono{overflow-wrap:anywhere;min-width:0}
+.lead.mono{overflow-wrap:anywhere}
 .task summary .chev{color:var(--muted);transition:transform .15s ease}
 .task[open] summary .chev{transform:rotate(90deg)}
 .task summary:hover .title{text-decoration:underline;text-underline-offset:3px}
