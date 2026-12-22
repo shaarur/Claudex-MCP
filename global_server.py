@@ -7,11 +7,13 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path, PurePosixPath
 from mcp.server.fastmcp import FastMCP, Image
 from queue_core import Queue, QueueError
+import service
 
 STATE = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / '.local' / 'share'))) / 'cc-handoff' / 'projects'
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
@@ -23,7 +25,7 @@ mcp = FastMCP('Claudex Mcp', log_level='ERROR', instructions=(
     'criteria, claim it as worker or reviewer, and submit results. Never mix projects. '
     'Code edits are performed by the coding agent using its normal project tools. '
     'Read get_project_context before working. The user binds a Codex chat with bind_codex_thread. '
-    'After submit_report, check chat_notification. If delivered or queued, call wait_for_review once and wait for its result. If INSTRUCTION_READY, '
+    'After submit_report, call wait_for_review even if chat_notification is sending; it tracks delivery and waits for the review. If INSTRUCTION_READY, '
     'claim as worker again and follow next_prompt. Stop on PASSED or NEEDS_HUMAN. '
     'To stay available for more planning instructions, call wait_for_instruction with the last '
     'instruction_id; the planner sends new work with send_instruction. '
@@ -208,18 +210,35 @@ def notification_view(data):
     return dict(data.get('result', {}), state=data['state'], attempts=data['attempts'])
 
 
-def dispatch_notification(root, q, task_id, report_id, evidence_only=False):
+def deliver_notification(root, q, task_id, report_id, evidence_only=False, notify=None):
+    try:
+        result = (notify or notify_bound_chat)(root, task_id, report_id, evidence_only=evidence_only)
+    except Exception as exc:
+        # A failed response can still mean the message was queued.
+        result = {'delivered': False, 'reason': str(exc)[:500]}
+    q.notification_finish(report_id, result)
+
+
+def dispatch_notification(root, q, task_id, report_id, evidence_only=False, background=False):
     marker = q.path.parent / (report_id + '.chat-notification.json')
     legacy = json.loads(marker.read_text(encoding='utf-8')) if marker.exists() else None
     attempt = q.notification_begin(report_id, legacy)
     if attempt:
-        try:
-            result = notify_bound_chat(root, task_id, report_id, evidence_only=evidence_only)
-        except Exception as exc:
-            # A failed response can still mean the message was queued.
-            result = {'delivered': False, 'reason': str(exc)[:500]}
-        q.notification_finish(report_id, result)
+        if background:
+            try:
+                threading.Thread(target=deliver_notification,
+                                 args=(root, q, task_id, report_id, evidence_only, notify_bound_chat),
+                                 daemon=True).start()
+            except RuntimeError as exc:
+                q.notification_finish(report_id, {'delivered': False, 'safe_to_retry': True, 'reason': str(exc)})
+        else:
+            deliver_notification(root, q, task_id, report_id, evidence_only)
     return notification_view(q.notification_status(report_id))
+
+
+def schedule_notification(root, q, task_id, report_id, evidence_only=False):
+    """Persist the send attempt, then return without waiting for Codex."""
+    return dispatch_notification(root, q, task_id, report_id, evidence_only, background=True)
 
 
 def snapshot(root, base_commit, head_commit):
@@ -440,7 +459,7 @@ def submit_report(project_path: str, task_id: str, lease_token: str, submission_
         request['images'] = images
     result = q.report(lease_token, submission_id, report, request=request)
     if result['status'] == 'READY_FOR_REVIEW':
-        delivery = dispatch_notification(root, q, task_id, result['report_id'])
+        delivery = schedule_notification(root, q, task_id, result['report_id'])
         return dict(result, chat_notification=delivery)
     return result
 
@@ -476,7 +495,7 @@ def attach_review_evidence(project_path: str, task_id: str, expected_report_id: 
         return dict(previous, **current, images=metadata, code_head=old_head)
 
     result = q.attach_evidence(expected_report_id, update)
-    delivery = dispatch_notification(root, q, task_id, result['report_id'], evidence_only=True)
+    delivery = schedule_notification(root, q, task_id, result['report_id'], evidence_only=True)
     return dict(result, chat_notification=delivery)
 
 
@@ -521,7 +540,7 @@ async def wait_for_review(project_path: str, task_id: str, timeout_seconds: int 
             if notice is None or (notice['state'] == 'failed' and notice.get('retry_at', 0) <= time.time()
                                   and notice['attempts'] < 3) or (
                     notice and notice['state'] == 'sending' and time.time() - notice['started_at'] > 60):
-                notice = await asyncio.to_thread(dispatch_notification, root, q,
+                notice = await asyncio.to_thread(schedule_notification, root, q,
                                                  task_id, p['report_id'], p.get('evidence_only_review', False))
             if notice and (notice.get('state') == 'unknown' or
                            (notice.get('state') == 'failed' and notice.get('attempts', 0) >= 3)):
@@ -559,7 +578,8 @@ async def wait_for_instruction(project_path: str, task_id: str, last_instruction
 
 @mcp.tool()
 def send_instruction(project_path: str, task_id: str, prompt: str = '', stop: bool = False,
-                     criteria: list[str] | None = None, base_commit: str | None = None) -> dict:
+                     criteria: list[str] | None = None, base_commit: str | None = None,
+                     required_images: list[str] | None = None, require_images: bool = False) -> dict:
     """Planner-side delivery of a new instruction to an idle task, or a stop request.
 
     stop=true asks a waiting worker to exit; it is not owner approval. A busy worker
@@ -569,7 +589,30 @@ def send_instruction(project_path: str, task_id: str, prompt: str = '', stop: bo
     root, q = queue_for(project_path, task_id)
     if criteria is not None and not base_commit:
         base_commit = git(root, 'rev-parse', 'HEAD').strip()
-    return q.send_instruction(prompt, stop=stop, criteria=criteria, base_commit=base_commit)
+    images = [image_path_check(name.replace('\\', '/'))[0] for name in (required_images or [])]
+    if len(images) > MAX_REPORT_IMAGES or len(set(images)) != len(images):
+        raise QueueError('Provide at most 20 unique required image paths')
+    binding = get_project_context(str(root)) if criteria is not None else {}
+    context = {'plan_snapshot': binding.get('project_plan'), 'plan_hash': binding.get('plan_hash'),
+               'plan_version': binding.get('plan_version')}
+    return q.send_instruction(prompt, stop=stop, criteria=criteria, base_commit=base_commit,
+                              context=context, required_images=images, require_images=require_images)
+
+
+@mcp.tool()
+def dashboard_status() -> dict:
+    """Report the real dashboard service status (HTTP check, not just a process)."""
+    running = service.probe()
+    info = service.read_status()
+    return {'running': running, 'verified': running, 'url': service.url(),
+            'pid': info.get('supervisor_pid'), 'child_pid': info.get('child_pid'),
+            'crashes': info.get('crashes', 0), 'stop_requested': info.get('stop_requested', False)}
+
+
+@mcp.tool()
+def dashboard_stop() -> dict:
+    """Explicitly stop the managed dashboard for this machine."""
+    return service.stop()
 
 
 @mcp.tool()
@@ -615,5 +658,18 @@ def submit_review(project_path: str, task_id: str, lease_token: str, report_id: 
     return q.review(lease_token, report_id, verdict, evidence, next_prompt)
 
 
+def start_dashboard():
+    try:
+        return service.start(exit_with=os.getpid())
+    except Exception as exc:
+        return {'running': False, 'verified': False, 'reason': str(exc)[:300]}
+
+
 if __name__ == '__main__':
-    mcp.run(transport='stdio')
+    dashboard = None if os.environ.get('CLAUDEX_DASHBOARD') == 'off' else start_dashboard()
+    try:
+        mcp.run(transport='stdio')
+    finally:
+        # The dashboard is managed by this MCP service; it stops when the service shuts down.
+        if dashboard and dashboard.get('running') and service.probe():
+            service.stop()
