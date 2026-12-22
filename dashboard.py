@@ -7,6 +7,7 @@ never writes to it. No model calls, no write endpoints. Run:
     python dashboard.py --open     # also open the browser
 """
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -60,6 +61,27 @@ def _mtime(*sources):
         if isinstance(src, Path) and src.exists():
             stamp = max(stamp, src.stat().st_mtime)
     return stamp
+
+
+def _key(*parts):
+    """Stable DOM id for a details element so its open state survives a reload."""
+    return hashlib.sha256('|'.join(map(str, parts)).encode()).hexdigest()[:16]
+
+
+def _when(epoch):
+    return time.strftime('%Y-%m-%d %H:%M', time.localtime(epoch)) if epoch else None
+
+
+def _binding_line(bound):
+    """Only the binding facts that exist; older bindings have no plan version or hash."""
+    if not bound:
+        return '<div class="muted">No Codex chat bound</div>'
+    bits = [f'Bound chat <span class="mono">{_e(bound.get("thread_id"))}</span>']
+    if bound.get('plan_version') is not None:
+        bits.append(f'plan v{_e(bound["plan_version"])}')
+    if bound.get('plan_hash'):
+        bits.append(f'hash <span class="mono">{_e(bound["plan_hash"][:12])}</span>')
+    return '<div class="muted">' + ' · '.join(bits) + '</div>'
 
 
 def read_task(db_path):
@@ -156,6 +178,27 @@ def read_project(folder):
             'updated_at': _mtime(folder, *folder.glob('*.db'))}
 
 
+def project_activity(project):
+    """Recent events across a project's tasks, newest first, with the task they belong to."""
+    items = []
+    for t in project['tasks']:
+        for e in t['events']:
+            items.append({'at': e['at'], 'status': e['status'], 'detail': e['detail'],
+                          'task': t['phase_id'], 'task_key': t['task_id'], 'project': project['key']})
+    return items
+
+
+def project_reviews(project):
+    """Review outcomes per task: verdict, report, and when it was submitted."""
+    items = []
+    for t in project['tasks']:
+        if t['review'].get('verdict') or t['report']:
+            items.append({'task': t['phase_id'], 'task_key': t['task_id'], 'project': project['key'],
+                          'verdict': t['review'].get('verdict'), 'status': t['status'],
+                          'at': t['updated_at'], 'summary': (t['report'] or {}).get('summary')})
+    return items
+
+
 def collect(state=STATE):
     projects = []
     for folder in sorted(Path(state).iterdir()) if Path(state).is_dir() else []:
@@ -169,8 +212,29 @@ def collect(state=STATE):
     for p in projects:
         for status, n in p['counts'].items():
             totals[status] = totals.get(status, 0) + n
+    activity = sorted((i for p in projects for i in project_activity(p)), key=lambda i: i['at'], reverse=True)
+    reviews = sorted((i for p in projects for i in project_reviews(p)), key=lambda i: i['at'], reverse=True)
+    approvals = [{'task': t['phase_id'], 'project': p['key'], 'task_key': t['task_id'],
+                  'reason': t['approval_reason'] or t['next_prompt'] or '', 'status': t['status']}
+                 for p in projects for t in p['tasks'] if t['status'] == 'AWAITING_HUMAN_APPROVAL']
+    human = [{'task': t['phase_id'], 'project': p['key'], 'task_key': t['task_id'], 'status': t['status'],
+              'reason': t['approval_reason'] or t['next_prompt'] or ''}
+             for p in projects for t in p['tasks'] if t['status'] == 'NEEDS_HUMAN']
+    health = {}
+    for p in projects:
+        for t in p['tasks']:
+            notice = t['notification']
+            if notice and notice.get('state'):
+                health[notice['state']] = health.get(notice['state'], 0) + 1
+    agents = {}
+    for p in projects:
+        for t in p['tasks']:
+            if t['lease_owner']:
+                agents[t['lease_owner']] = agents.get(t['lease_owner'], 0) + 1
     return {'generated_at': time.time(), 'state_dir': str(state), 'totals': totals,
-            'pending': sum(p['pending'] for p in projects), 'projects': projects}
+            'pending': sum(p['pending'] for p in projects), 'projects': projects,
+            'activity': activity, 'reviews': reviews, 'approvals': approvals, 'human': human,
+            'notification_health': health, 'agents': agents}
 
 
 def project_detail(key, state=STATE):
@@ -205,58 +269,163 @@ def resolve_project_path(key, state=STATE):
 
 
 PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="en" data-theme="auto"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Claudex Mcp dashboard</title>
 <style>
-:root{color-scheme:light dark;--fg:#1b1b1f;--muted:#5f6368;--bg:#fbfbfd;--card:#fff;--line:#e3e3e8;
---ok:#1a7f37;--warn:#9a6700;--bad:#b42318;--info:#0b5cad}
-@media (prefers-color-scheme:dark){:root{--fg:#e8e8ea;--muted:#a0a3a8;--bg:#16171a;--card:#1e1f23;
---line:#33353b;--ok:#4ac26b;--warn:#d4a72c;--bad:#f97066;--info:#6cb6ff}}
-*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,Segoe UI,sans-serif;color:var(--fg);background:var(--bg)}
-header{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
-h1{font-size:18px;margin:0}h2{font-size:15px;margin:0 0 8px}h3{font-size:13px;margin:12px 0 6px;color:var(--muted);
-text-transform:uppercase;letter-spacing:.04em}
-main{padding:16px 20px;display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
-.muted{color:var(--muted)}.counts{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
-.pill{font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
-.s-PASSED{color:var(--ok);border-color:var(--ok)}.s-NEEDS_HUMAN{color:var(--bad);border-color:var(--bad)}
-.s-AWAITING_HUMAN_APPROVAL{color:var(--warn);border-color:var(--warn)}
-.s-READY_FOR_REVIEW,.s-IN_REVIEW{color:var(--info);border-color:var(--info)}
-.s-INSTRUCTION_READY,.s-IN_PROGRESS{color:var(--muted)}
-.task{border-top:1px solid var(--line);padding:10px 0}.task:first-of-type{border-top:0}
-.task summary{cursor:pointer;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+:root{color-scheme:light;--bg:#f6f7f9;--surface:#ffffff;--surface-2:#eef0f3;--fg:#14181f;--muted:#57606b;
+--line:#dde1e6;--line-strong:#c3c9d1;--accent:#15803d;--accent-fg:#ffffff;--info:#0b5cad;--warn:#9a6700;
+--bad:#b42318;--ok:#15803d;--neutral:#57606b;--radius:10px;--gap:16px;
+--font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+--mono:ui-monospace,"SFMono-Regular","JetBrains Mono",Consolas,"Liberation Mono",monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0f141a;
+--surface:#161d26;--surface-2:#1d2631;--fg:#e8edf3;--muted:#9aa6b2;--line:#27313d;--line-strong:#3a4654;
+--accent:#22c55e;--accent-fg:#08130b;--info:#6cb6ff;--warn:#d4a72c;--bad:#f97066;--ok:#4ac26b;--neutral:#9aa6b2}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0f141a;--surface:#161d26;--surface-2:#1d2631;--fg:#e8edf3;
+--muted:#9aa6b2;--line:#27313d;--line-strong:#3a4654;--accent:#22c55e;--accent-fg:#08130b;--info:#6cb6ff;
+--warn:#d4a72c;--bad:#f97066;--ok:#4ac26b;--neutral:#9aa6b2}
+*{box-sizing:border-box}html{scrollbar-color:var(--line-strong) transparent}
+body{margin:0;color:var(--fg);background:var(--bg);font:15px/1.55 var(--font);-webkit-font-smoothing:antialiased}
+::selection{background:color-mix(in srgb,var(--accent) 30%,transparent)}
+a{color:var(--info);text-underline-offset:2px}
+.top{position:sticky;top:0;z-index:5;display:flex;gap:16px;align-items:center;flex-wrap:wrap;
+padding:12px 20px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);
+border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:16px;letter-spacing:-.01em}
+.brand .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 20%,transparent)}
+.top .spacer{flex:1}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{font:inherit;font-size:13px;padding:5px 12px;border:0;background:transparent;color:var(--muted);cursor:pointer}
+.seg button[aria-pressed="true"]{background:var(--surface-2);color:var(--fg)}
+.seg button:focus-visible{outline:2px solid var(--info);outline-offset:-2px}
+#stamp{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.layout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:24px;max-width:1440px;margin:0 auto;padding:24px 20px 60px}
+nav{position:sticky;top:72px;align-self:start}
+nav h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 8px;font-weight:600}
+nav a{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:7px 10px;border-radius:8px;
+color:var(--fg);text-decoration:none;font-size:14px;overflow-wrap:anywhere;min-width:0}
+nav a .n{flex:none}
+nav a:hover{background:var(--surface-2)}nav a[aria-current="page"]{background:var(--surface-2);font-weight:600}
+nav .n{color:var(--muted);font-variant-numeric:tabular-nums}
+nav .link{border:0;background:none;font:inherit;padding:7px 10px;width:100%;text-align:left;border-radius:8px;color:var(--info);cursor:pointer}
+nav .link:hover{background:var(--surface-2)}
+main{min-width:0;display:grid;gap:var(--gap)}
+h1{font-size:24px;line-height:1.2;letter-spacing:-.02em;margin:0}
+h2{font-size:17px;letter-spacing:-.01em;margin:0 0 10px}
+h3{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:16px 0 8px;font-weight:600}
+.lead{color:var(--muted);margin:6px 0 0;max-width:70ch}
+.tiles{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+.tile .k{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.tile .v{font-size:26px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:2px}
+.tile .sub{font-size:12px;color:var(--muted)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px}
+.panel > h2:first-child{margin-top:0}
+.grid2{display:grid;gap:var(--gap);grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
+.empty{color:var(--muted);font-size:14px;padding:6px 0}
+.muted{color:var(--muted)}
+.pill{display:inline-flex;align-items:center;gap:5px;font-size:12px;line-height:1;padding:4px 9px;border-radius:999px;
+border:1px solid currentColor;white-space:nowrap;font-weight:550;font-variant-numeric:tabular-nums}
+.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.s-PASSED{color:var(--ok)}.s-NEEDS_HUMAN{color:var(--bad)}.s-AWAITING_HUMAN_APPROVAL{color:var(--warn)}
+.s-READY_FOR_REVIEW,.s-IN_REVIEW{color:var(--info)}
+.s-INSTRUCTION_READY,.s-IN_PROGRESS,.s-STOPPED{color:var(--neutral)}
+.counts{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.task{border-top:1px solid var(--line);padding:10px 0 12px}.task:first-of-type{border-top:0}
+.task summary{cursor:pointer;display:flex;gap:10px;align-items:center;flex-wrap:wrap;list-style:none}
 .task summary::-webkit-details-marker{display:none}
+.task summary .title{font-weight:600}
+.task summary .chev{color:var(--muted);transition:transform .15s ease}
+.task[open] summary .chev{transform:rotate(90deg)}
+.task summary:hover .title{text-decoration:underline;text-underline-offset:3px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-code,.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
-pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;overflow:auto;max-height:240px;
-white-space:pre-wrap;word-break:break-word;font-size:12px}
-table{border-collapse:collapse;width:100%;font-size:12px}td,th{padding:3px 6px;border-bottom:1px solid var(--line);
-text-align:left;vertical-align:top}th{color:var(--muted);font-weight:500}
-ul{margin:4px 0;padding-left:18px}li{margin:2px 0}
-a{color:var(--info)}
-.plan{white-space:pre-wrap;max-height:200px;overflow:auto}
+.mono,code{font-family:var(--mono);font-size:12.5px}
+pre{background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow:auto;
+max-height:260px;white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 var(--mono);margin:8px 0}
+table{border-collapse:collapse;width:100%;font-size:13px}
+td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:550;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+tr:last-child td{border-bottom:0}
+ul{margin:6px 0;padding-left:20px}li{margin:3px 0}
+.plan{white-space:pre-wrap;max-height:220px;overflow:auto}
+.timeline{list-style:none;margin:0;padding:0}
+.timeline li{display:grid;grid-template-columns:130px minmax(0,1fr);gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
+.timeline li:last-child{border-bottom:0}
+.timeline time{color:var(--muted);font-variant-numeric:tabular-nums;font-family:var(--mono);font-size:12px}
+.kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;font-size:13px}
+.kv dt{color:var(--muted)}.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.banner{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;border-radius:var(--radius);
+border:1px solid var(--line);background:var(--surface)}
+.banner strong{display:block;margin-bottom:2px}
+.banner.warn{border-color:color-mix(in srgb,var(--warn) 50%,var(--line));background:color-mix(in srgb,var(--warn) 8%,var(--surface))}
+.banner.bad{border-color:color-mix(in srgb,var(--bad) 50%,var(--line));background:color-mix(in srgb,var(--bad) 8%,var(--surface))}
+.hbar{display:grid;grid-template-columns:max-content minmax(0,1fr) max-content;gap:10px;align-items:center;font-size:13px}
+.hbar .bar{height:8px;border-radius:999px;background:var(--surface-2);overflow:hidden}
+.hbar .bar span{display:block;height:100%;background:currentColor;border-radius:999px}
+.crumbs{font-size:13px;color:var(--muted);margin-bottom:4px}.crumbs a{text-decoration:none}
+.grid-lines{background:linear-gradient(var(--line) 1px,transparent 1px) 0 0/100% 56px,var(--bg)}
+@media (max-width:920px){.layout{grid-template-columns:1fr;padding:16px 14px 40px}
+nav{position:static;display:flex;flex-wrap:wrap;gap:6px;padding-bottom:4px}
+nav h2{display:none}nav a{font-size:13px;padding:5px 9px;max-width:100%}
+.top{padding:10px 14px}.timeline li{grid-template-columns:1fr}h1{font-size:21px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 </style></head><body>
-<header><h1>Claudex Mcp</h1><span class="muted">read-only · no model calls</span>
-<span class="muted" id="stamp"></span></header>
-<main id="root">__BODY__</main>
+<header class="top">
+<span class="brand"><span class="dot" aria-hidden="true"></span>Claudex Mcp</span>
+<span class="muted">read-only · no model calls</span><span class="spacer"></span>
+<div class="seg" role="group" aria-label="Color theme">
+<button type="button" data-theme-set="auto" aria-pressed="true">Auto</button>
+<button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+<button type="button" data-theme-set="dark" aria-pressed="false">Dark</button></div>
+<span id="stamp"></span></header>
+<div class="layout">__NAV__<main id="root">__BODY__</main></div>
 <script>
-const stamp = __STAMP__;
-const label = document.getElementById('stamp');
-let lastActivity = Date.now();
-['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(type =>
-  addEventListener(type, () => { lastActivity = Date.now(); }, {passive: true}));
-const show = note => label.textContent =
-  'refreshed ' + new Date(stamp.generated_at * 1000).toLocaleTimeString() + note;
-show(' · next in ' + stamp.interval + 's');
-setTimeout(function tick() {
-  const expanded = document.querySelectorAll('details[open]').length > 0;
-  const idle = Date.now() - lastActivity > 5000;
-  const why = document.hidden ? 'tab hidden' : expanded ? 'details open' : !idle ? 'interacting' : null;
-  if (why) { show(' · refresh paused (' + why + ')'); return setTimeout(tick, 1000); }
-  location.reload();
-}, stamp.interval * 1000);
+(function () {
+  const KEY = 'claudex.dashboard.';
+  const store = {
+    get: k => { try { return localStorage.getItem(KEY + k); } catch (e) { return null; } },
+    set: (k, v) => { try { localStorage.setItem(KEY + k, v); } catch (e) {} },
+    del: k => { try { localStorage.removeItem(KEY + k); } catch (e) {} }
+  };
+  // Details stay open across reloads, keyed by a stable DOM id.
+  document.querySelectorAll('details[data-key]').forEach(el => {
+    if (store.get('open.' + el.dataset.key) === '1') el.open = true;
+    el.addEventListener('toggle', () => {
+      if (el.open) store.set('open.' + el.dataset.key, '1'); else store.del('open.' + el.dataset.key);
+    });
+  });
+  // Scroll is restored after the open details above have changed the page height.
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+  const y = Number(store.get('scroll.' + location.pathname + location.search) || 0);
+  if (y) scrollTo(0, y);
+  let last = scrollY;
+  addEventListener('scroll', () => { last = scrollY; }, {passive: true});
+  addEventListener('beforeunload', () => store.set('scroll.' + location.pathname + location.search, last));
+  // Theme: auto follows the OS, light and dark are explicit.
+  const root = document.documentElement, buttons = document.querySelectorAll('[data-theme-set]');
+  const apply = mode => {
+    root.dataset.theme = mode;
+    buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themeSet === mode)));
+    store.set('theme', mode);
+  };
+  apply(store.get('theme') || 'auto');
+  buttons.forEach(b => b.addEventListener('click', () => apply(b.dataset.themeSet)));
+  const stamp = __STAMP__, label = document.getElementById('stamp');
+  let lastActivity = Date.now();
+  ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(type =>
+    addEventListener(type, () => { lastActivity = Date.now(); }, {passive: true}));
+  const show = note => label.textContent =
+    'refreshed ' + new Date(stamp.generated_at * 1000).toLocaleTimeString() + note;
+  show(' · next in ' + stamp.interval + 's');
+  setTimeout(function tick() {
+    const expanded = document.querySelectorAll('details[open]').length > 0;
+    const idle = Date.now() - lastActivity > 5000;
+    const why = document.hidden ? 'tab hidden' : expanded ? 'details open' : !idle ? 'interacting' : null;
+    if (why) { show(' · refresh paused (' + why + ')'); return setTimeout(tick, 1000); }
+    store.set('scroll.' + location.pathname + location.search, scrollY);
+    location.reload();
+  }, stamp.interval * 1000);
+})();
 </script></body></html>"""
 
 
@@ -269,8 +438,9 @@ def _pill(status):
 
 
 def _task_html(t, root=None):
-    head = (f'<div class="row">{_pill(t["status"])}<strong>{_e(t["phase_id"])}</strong>'
-            f'<span class="muted mono">task {_e(t["task_id"])}</span></div>')
+    head = (f'<summary><span class="chev" aria-hidden="true">›</span>{_pill(t["status"])}'
+            f'<span class="title">{_e(t["phase_id"])}</span>'
+            f'<span class="muted mono">task {_e(t["task_id"])}</span></summary>')
     rows = []
     if t['lease_owner']:
         until = (time.strftime('%Y-%m-%d %H:%M', time.localtime(t['lease_until']))
@@ -321,46 +491,162 @@ def _task_html(t, root=None):
             f'<tr><td class="mono">{_e(time.strftime("%m-%d %H:%M:%S", time.localtime(e["at"])))}</td>'
             f'<td>{_e(e["status"])}</td><td>{_e(e["detail"])}</td></tr>' for e in t['events']) + '</table>')
     tail = ''.join(rows) + ''.join(inner)
+    key = _key('task', t['db_path'])
     if not tail:
-        return f'<div class="task">{head}</div>'
-    return f'<details class="task"><summary>{head}</summary>{tail}</details>'
+        return f'<div class="task" data-key="{key}">{head}</div>'
+    return f'<details class="task" data-key="{key}">{head}{tail}</details>'
 
 
-def render_index(data, interval=15, root=None):
+FILTERS = (('all', 'All'), ('pending', 'Pending'), ('needs', 'Needs attention'))
+
+
+def _nav(projects, current=None, filter_name='all', approvals=0):
+    """Sidebar navigation: the three sections, then one link per project."""
+    links = ''
+    for name, title in (('activity', 'Overview'), ('reviews', 'Reviews'), ('approvals', 'Approvals')):
+        links += (f'<a href="/#{name}"{" aria-current=page" if current == name else ""}>{title}'
+                  f'<span class="n">{"!" if name == "approvals" and approvals else ""}</span></a>')
+    links += '<h2 style="margin-top:16px">Projects</h2>'
+    for p in projects:
+        query = f'?key={_e(p["key"])}' + ('' if filter_name == 'all' else f'&amp;filter={_e(filter_name)}')
+        links += (f'<a href="/project{query}"{" aria-current=page" if current == p["key"] else ""}>'
+                  f'{_e(p["label"])}<span class="n">{_e(len(p["tasks"]))}</span></a>')
+    if not projects:
+        links += '<div class="empty">No projects yet.</div>'
+    return f'<nav aria-label="Dashboard sections">{links}</nav>'
+
+
+def _page(body, nav, stamp):
+    return PAGE.replace('__NAV__', nav).replace('__BODY__', body).replace('__STAMP__', json.dumps(stamp))
+
+
+def _tiles(data):
+    counts = data['totals']
+
+    def tile(title, value, sub):
+        return (f'<div class="tile"><div class="k">{_e(title)}</div><div class="v">{_e(value)}</div>'
+                f'<div class="sub">{_e(sub)}</div></div>')
+
+    return ('<div class="tiles">'
+            + tile('Projects', len(data['projects']), 'in the queue')
+            + tile('Tasks', sum(counts.values()), 'across all projects')
+            + tile('Pending', data['pending'], 'worker or reviewer action')
+            + tile('Approvals', len(data['approvals']), 'awaiting owner')
+            + tile('Needs human', len(data['human']), 'blocked or exhausted')
+            + tile('Passed', counts.get('PASSED', 0), 'completed tasks')
+            + '</div>')
+
+
+def _activity_panel(data):
+    items = data['activity'][:20]
+    rows = ''.join(
+        f'<li><time>{_e(_when(i["at"]) or "")}</time><span><strong>{_e(i["task"])}</strong> '
+        f'<span class="muted">· {_e(i["status"])} · {_e(i["detail"])}</span></span></li>' for i in items)
+    return (f'<section class="panel" id="activity"><h2>Agent activity</h2>'
+            f'<p class="muted">Latest queue events across {_e(len(data["projects"]))} projects, '
+            f'newest first. Workers and reviewers are the agents that claimed each task.</p>'
+            + (f'<ul class="timeline">{rows}</ul>' if items else '<div class="empty">No activity yet.</div>')
+            + '</section>')
+
+
+def _reviews_panel(data):
+    items = data['reviews'][:20]
+    rows = ''.join(
+        f'<li><time>{_e(_when(i["at"]) or "")}</time><span><strong>{_e(i["task"])}</strong> '
+        f'<span class="muted">· {_e(i["verdict"] or "no verdict")} · {_e(i["status"])}'
+        f'{" · " + _e(i["summary"][:120]) if i["summary"] else ""}</span></span></li>' for i in items)
+    return (f'<section class="panel" id="reviews"><h2>Review history</h2>'
+            f'<p class="muted">Each report and the reviewer verdict recorded for it.</p>'
+            + (f'<ul class="timeline">{rows}</ul>' if items else '<div class="empty">No reviews yet.</div>')
+            + '</section>')
+
+
+def _approvals_panel(data):
+    cards = ''
+    for item in data['approvals']:
+        cards += (f'<div class="banner warn"><div><strong>{_e(item["task"])} needs owner approval</strong>'
+                  f'<div class="muted">{_e(item["reason"])}</div>'
+                  f'<div class="muted mono">{_e(item["project"][:12])} · task {_e(item["task_key"])}</div></div></div>')
+    for item in data['human']:
+        cards += (f'<div class="banner bad"><div><strong>{_e(item["task"])} needs a human decision</strong>'
+                  f'<div class="muted">{_e(item["reason"])}</div>'
+                  f'<div class="muted mono">{_e(item["project"][:12])} · task {_e(item["task_key"])}</div></div></div>')
+    return (f'<section class="panel" id="approvals"><h2>Pending approvals</h2>'
+            + (cards or '<div class="empty">Nothing waiting for an owner decision.</div>') + '</section>')
+
+
+def _health_panel(data):
+    states = data['notification_health']
+    total = sum(states.values())
+    rows = ''
+    for state, n in sorted(states.items(), key=lambda kv: -kv[1]):
+        color = {'completed': 'var(--ok)', 'acknowledged': 'var(--ok)', 'queued': 'var(--info)',
+                 'sending': 'var(--warn)', 'failed': 'var(--bad)', 'unknown': 'var(--bad)'}.get(state, 'var(--neutral)')
+        rows += (f'<div class="hbar" style="color:{color}"><span>{_e(state)}</span>'
+                 f'<span class="bar"><span style="width:{round(100 * n / total)}%"></span></span>'
+                 f'<span class="mono">{_e(n)}</span></div>')
+    health = (rows if states else
+              '<div class="empty">No notifications recorded yet.</div>')
+    agents = ''.join(f'<li>{_e(owner)} holds {_e(n)} lease(s)</li>' for owner, n in sorted(data['agents'].items()))
+    return (f'<section class="panel" id="health"><h2>Notification health</h2>'
+            f'<p class="muted">Delivery state of the latest review notification per task.</p>{health}'
+            f'<h3>Active agents</h3>' + (f'<ul>{agents}</ul>' if agents else
+                                        '<div class="empty">No active leases.</div>') + '</section>')
+
+
+def _project_cards(data, root=None):
     cards = []
     for p in data['projects']:
         counts = ''.join(f'<span class="pill s-{_e(s)}">{_e(s)} {_e(n)}</span>' for s, n in sorted(p['counts'].items()))
-        bound = (f'<div class="muted">Bound chat <span class="mono">{_e(p["bound"]["thread_id"])}</span>'
-                 f' · plan v{_e(p["bound"].get("plan_version"))}</div>' if p['bound'] else
-                 '<div class="muted">No Codex chat bound</div>')
-        tasks = ''.join(_task_html(t, root) for t in p['tasks']) or '<div class="muted">No tasks.</div>'
-        cards.append(f'<section class="card"><h2><a href="/project?key={_e(p["key"])}">{_e(p["label"])}</a></h2>'
+        bound = _binding_line(p['bound'])
+        tasks = ''.join(_task_html(t, root) for t in p['tasks']) or '<div class="empty">No tasks.</div>'
+        cards.append(f'<section class="panel"><h2><a href="/project?key={_e(p["key"])}">{_e(p["label"])}</a></h2>'
                      f'{bound}<div class="counts">{counts or "<span class=muted>no tasks</span>"}</div>'
                      f'{tasks}</section>')
-    totals = ''.join(f'<span class="pill s-{_e(s)}">{_e(s)} {_e(n)}</span>' for s, n in sorted(data['totals'].items()))
-    summary = (f'<div class="card" style="grid-column:1/-1"><h2>Summary</h2>'
-               f'<div class="counts">{totals or "<span class=muted>empty queue</span>"}</div>'
-               f'<div class="muted">{_e(len(data["projects"]))} projects · {_e(data["pending"])} pending'
-               f' · queue at <span class="mono">{_e(data["state_dir"])}</span></div></div>')
-    body = summary + (''.join(cards) or '<div class="muted">No projects in the queue.</div>')
-    return (PAGE.replace('__BODY__', body)
-            .replace('__STAMP__', json.dumps({'generated_at': data['generated_at'], 'interval': interval})))
+    return ''.join(cards)
 
 
-def render_project(detail, interval=15, root=None):
+def render_index(data, interval=15, root=None):
+    body = (
+        f'<div><h1>Queue overview</h1><p class="lead">{_e(len(data["projects"]))} projects · '
+        f'{_e(data["pending"])} pending · queue at <span class="mono">{_e(data["state_dir"])}</span>. '
+        f'The page refreshes only when idle, and open details and scroll position are kept.</p></div>'
+        + _tiles(data)
+        + f'<div class="grid2">{_activity_panel(data)}{_health_panel(data)}</div>'
+        + f'<div class="grid2">{_reviews_panel(data)}{_approvals_panel(data)}</div>'
+        + '<h2 style="margin-top:8px">Projects</h2>'
+        + (_project_cards(data, root) or '<div class="panel empty">No projects in the queue.</div>'))
+    return _page(body, _nav(data['projects'], approvals=len(data['approvals'])),
+                 {'generated_at': data['generated_at'], 'interval': interval})
+
+
+def render_project(detail, interval=15, root=None, filter_name='all'):
+    """One project with a status filter. Filtering never changes stored state."""
     counts = ''.join(f'<span class="pill s-{_e(s)}">{_e(s)} {_e(n)}</span>' for s, n in sorted(detail['counts'].items()))
-    bound = (f'<div class="muted">Bound chat <span class="mono">{_e(detail["bound"]["thread_id"])}</span>'
-             f' · plan v{_e(detail["bound"].get("plan_version"))} · hash '
-             f'<span class="mono">{_e((detail["bound"].get("plan_hash") or "")[:12])}</span></div>'
-             if detail['bound'] else '<div class="muted">No Codex chat bound</div>')
-    plan = (f'<details class="task"><summary class="muted">Agreed project plan</summary>'
-            f'<pre class="plan">{_e(detail["plan"])}</pre></details>' if detail.get('plan') else '')
-    tasks = ''.join(_task_html(t, root) for t in detail['tasks']) or '<div class="muted">No tasks.</div>'
-    body = (f'<section class="card" style="grid-column:1/-1"><h2>{_e(detail["label"])}</h2>'
-            f'<div class="muted mono">{_e(detail["key"])}</div>{bound}<div class="counts">{counts}</div>'
-            f'<p><a href="/">← all projects</a></p>{plan}{tasks}</section>')
-    return (PAGE.replace('__BODY__', body)
-            .replace('__STAMP__', json.dumps({'generated_at': time.time(), 'interval': interval})))
+    bound = _binding_line(detail['bound'])
+
+    def keep(t):
+        if filter_name == 'pending':
+            return t['status'] in PENDING
+        if filter_name == 'needs':
+            return t['status'] in ('NEEDS_HUMAN', 'AWAITING_HUMAN_APPROVAL')
+        return True
+
+    tabs = ''.join(f'<a class="pill" style="text-decoration:none;color:inherit" '
+                   f'href="/project?key={_e(detail["key"])}{"" if name == "all" else "&amp;filter=" + name}"'
+                   f'{" aria-current=page" if name == filter_name else ""}>{_e(title)}</a>'
+                   for name, title in FILTERS)
+    tasks = ''.join(_task_html(t, root) for t in detail['tasks'] if keep(t)) or '<div class="empty">No tasks match.</div>'
+    plan = (f'<details class="task" data-key="{_e(_key("plan", detail["key"]))}">'
+            f'<summary><span class="chev" aria-hidden="true">›</span><span class="title">Agreed project plan</span>'
+            f'</summary><pre class="plan">{_e(detail["plan"])}</pre></details>' if detail.get('plan') else '')
+    body = (f'<div><div class="crumbs"><a href="/">Overview</a> / Project</div>'
+            f'<h1>{_e(detail["label"])}</h1><p class="lead mono">{_e(detail["key"])}</p>{bound}</div>'
+            f'<section class="panel"><div class="counts">{counts or "<span class=muted>no tasks</span>"}</div>'
+            f'<div class="row" style="margin:4px 0 12px">{tabs}</div>{plan}{tasks}</section>')
+    return _page(body, _nav([detail], current=detail['key'], filter_name=filter_name,
+                            approvals=detail['counts'].get('AWAITING_HUMAN_APPROVAL', 0)),
+                 {'generated_at': time.time(), 'interval': interval})
 
 
 def make_handler(state=STATE, interval=15, root=None):
@@ -389,11 +675,15 @@ def make_handler(state=STATE, interval=15, root=None):
             if url.path == '/':
                 return self._send(200, render_index(collect(state), interval, root))
             if url.path == '/project':
-                key = parse_qs(url.query).get('key', [''])[0]
+                query = parse_qs(url.query)
+                key = query.get('key', [''])[0]
+                filter_name = query.get('filter', ['all'])[0]
                 detail = project_detail(key, state)
                 if not detail:
                     return self._send(404, 'Unknown project.', 'text/plain; charset=utf-8')
-                return self._send(200, render_project(detail, interval, root))
+                if filter_name not in dict(FILTERS):
+                    filter_name = 'all'
+                return self._send(200, render_project(detail, interval, root, filter_name))
             return self._send(404, 'Not found.', 'text/plain; charset=utf-8')
 
         def do_POST(self):
