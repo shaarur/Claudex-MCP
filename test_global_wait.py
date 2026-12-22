@@ -1,0 +1,79 @@
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+import global_server as g
+
+
+class BlockingWaitTests(unittest.TestCase):
+    def test_report_returns_notification_and_deduplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            g.git(root, 'init', '-q')
+            g.git(root, '-c', 'user.name=Test', '-c', 'user.email=test@localhost',
+                  '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline')
+            with patch.object(g, 'STATE', Path(tmp) / 'state'), patch.object(
+                g, 'notify_bound_chat', return_value={'delivered': False, 'queued': True}
+            ) as notify:
+                g.create_task(str(root), 'phase', 'Implement', ['Works'])
+                _, q = g.queue_for(str(root), 'phase')
+                worker = q.claim('worker', 'test')
+                head = g.git(root, 'rev-parse', 'HEAD').strip()
+                args = (str(root), 'phase', worker['lease_token'], 'first', head, 'Done', 'Checked')
+                self.assertTrue(g.submit_report(*args)['chat_notification']['queued'])
+                self.assertTrue(g.submit_report(*args)['chat_notification']['queued'])
+                notify.assert_called_once()
+
+    def test_stdio_wait_and_concurrent_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            g.git(root, 'init', '-q')
+            g.git(root, '-c', 'user.name=Test', '-c', 'user.email=test@localhost',
+                  '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline')
+            old_state = g.STATE
+            g.STATE = Path(tmp) / 'cc-handoff' / 'projects'
+            try:
+                g.create_task(str(root), 'phase', 'Implement example', ['Works'])
+                _, q = g.queue_for(str(root), 'phase')
+                worker = q.claim('worker', 'test')
+                head = g.git(root, 'rev-parse', 'HEAD').strip()
+                q.report(worker['lease_token'], 'first', dict(g.snapshot(root, head, head), passed=True))
+                asyncio.run(self.exercise(root, q, tmp))
+            finally:
+                g.STATE = old_state
+
+    async def exercise(self, root, q, tmp):
+        env = dict(os.environ, LOCALAPPDATA=tmp)
+        params = StdioServerParameters(command=sys.executable,
+            args=['-X', 'utf8', str(Path(g.__file__).resolve())], env=env)
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=15)) as session:
+                await session.initialize()
+                args = dict(project_path=str(root), task_id='phase')
+                pending = asyncio.create_task(session.call_tool('wait_for_review', dict(args, timeout_seconds=10)))
+                await asyncio.sleep(0.5)
+                status = await session.call_tool('get_task_status', args)
+                self.assertFalse(status.isError)
+                self.assertFalse(pending.done())
+                reviewer = q.claim('reviewer', 'test')
+                q.review(reviewer['lease_token'], reviewer['report_id'], 'PASS', {'Works': 'verified'}, '')
+                result = await pending
+                self.assertFalse(result.isError)
+                payload = result.structuredContent or json.loads(result.content[0].text)
+                self.assertEqual(payload['status'], 'PASSED')
+
+
+if __name__ == '__main__':
+    unittest.main()
