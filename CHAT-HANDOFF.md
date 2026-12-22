@@ -60,6 +60,12 @@ task is idle (`INSTRUCTION_READY`, `STOPPED` or `PASSED`); a busy worker is
 never preempted. STOP is a planner request, not owner approval, and never
 resumes a task that needs a human decision.
 
+Work sent after a PASS starts a new phase. It requires explicit `criteria`
+and the current Git baseline (`base_commit`, defaulting to HEAD), so the new
+phase is never reviewed against the old frozen criteria, retry count or
+report history. The previous phase is archived under `history` and remains
+readable through `get_handoff_status`.
+
 ## Recovery and owner decisions
 
 `recover_task` recovers expired reviewer leases within the existing retry

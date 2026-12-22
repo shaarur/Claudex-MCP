@@ -159,9 +159,13 @@ class BlockingWaitTests(unittest.TestCase):
                 self.assertEqual((await wait(timeout_seconds=1, last_instruction_id=handled))['wait_result'], 'WAIT_TIMEOUT')
                 pending = asyncio.create_task(wait(timeout_seconds=10, last_instruction_id=handled))
                 await asyncio.sleep(0.5)
-                await session.call_tool('send_instruction', dict(args, prompt='Phase two: next feature'))
+                sent = await session.call_tool('send_instruction', dict(
+                    args, prompt='Phase two: next feature', criteria=['next feature works']))
+                self.assertFalse(sent.isError)
                 resumed = await pending
                 self.assertEqual((resumed['status'], resumed['instruction']), ('INSTRUCTION_READY', 'Phase two: next feature'))
+                self.assertEqual(q.status()['criteria'], ['next feature works'])
+                self.assertEqual(q.status()['base_commit'], g.git(root, 'rev-parse', 'HEAD').strip())
 
 
 if __name__ == '__main__':

@@ -77,6 +77,14 @@ class Queue:
         p['instruction_id'] = uuid.uuid4().hex
         return p['instruction_id']
 
+    def _assign_instruction_id(self):
+        """Give an idle legacy task one stable ID, atomically, so it can be acknowledged."""
+        with self.transaction() as (db, p):
+            if p and p['status'] == 'INSTRUCTION_READY' and not p.get('instruction_id'):
+                self.new_instruction(p)
+                db.execute('UPDATE phase SET data=? WHERE id=1', (json.dumps(p),))
+            return p
+
     def instruction_status(self, last_instruction_id=''):
         """The next instruction for a waiting worker, or the state that ends this wait."""
         with self.connect() as db:
@@ -84,6 +92,8 @@ class Queue:
         p = json.loads(row[0]) if row else None
         if not p:
             return {'status': 'MISSING'}
+        if p['status'] == 'INSTRUCTION_READY' and not p.get('instruction_id'):
+            p = self._assign_instruction_id()
         current = p.get('instruction_id')
         view = {'status': p['status'], 'instruction_id': current, 'phase_id': p.get('phase_id'),
                 'failure_count': p.get('failure_count', 0), 'max_retries': p.get('max_retries'),
@@ -103,20 +113,36 @@ class Queue:
             return dict(view, status='WAITING')
         return view
 
-    def send_instruction(self, prompt='', stop=False):
-        """Planner-side delivery to an idle task, or a stop request. A busy worker is never preempted."""
+    def send_instruction(self, prompt='', stop=False, criteria=None, base_commit=None):
+        """Planner-side delivery to an idle task, or a stop request. A busy worker is never preempted.
+
+        New work after a review is a fresh phase: pass criteria and the current Git
+        baseline so stale frozen criteria, retry counts and report history are not reused.
+        The previous phase is archived and stays readable through get_handoff_status.
+        """
         with self.transaction() as (db, p):
-            if not p:
-                raise QueueError('Create the task first')
+            if not p or p['status'] not in ('INSTRUCTION_READY', 'STOPPED', 'PASSED'):
+                if not p:
+                    raise QueueError('Create the task first')
+                if not stop:
+                    raise QueueError('Task is busy or waiting for a decision; deliver the instruction after it waits')
             if stop:
                 p['stop_requested'] = True
                 if p['status'] == 'INSTRUCTION_READY':
                     p['status'] = 'STOPPED'
                 return self.save(db, p, 'Stop requested by planner')
-            if p['status'] not in ('INSTRUCTION_READY', 'STOPPED', 'PASSED'):
-                raise QueueError('Task is busy or waiting for a decision; deliver the instruction after it waits')
             if not prompt.strip():
                 raise QueueError('Provide the instruction')
+            if p['status'] == 'PASSED':
+                if not criteria or len(set(criteria)) != len(criteria) or not base_commit:
+                    raise QueueError('New work after PASS needs explicit criteria and the current Git baseline')
+                previous = {k: p.get(k) for k in ('prompt', 'criteria', 'base_commit', 'failure_count', 'report_id',
+                                                'report', 'review', 'plan_hash', 'plan_version')}
+                p['history'] = (p.get('history') or []) + [previous]
+                p.update(criteria=list(criteria), base_commit=base_commit, failure_count=0, report_id=None,
+                         report=None, review=None, fetched_images=[], evidence_only_review=False,
+                         evidence_review_used=False, expired_state=None)
+                p.pop('previous_evidence_review', None)
             p.update(status='INSTRUCTION_READY', next_prompt=prompt[:4000], stop_requested=False)
             p.pop('approval_reason', None)
             self.new_instruction(p)

@@ -56,19 +56,59 @@ class InstructionWaitTests(unittest.TestCase):
         r = self.q.claim('reviewer', 'reviewer')
         self.q.review(r['lease_token'], r['report_id'], 'PASS', {'works': 'checked'}, '')
         self.assertEqual(self.q.instruction_status(handled)['status'], 'WAITING')
-        fresh = self.q.send_instruction('Next phase')
+        fresh = self.q.send_instruction('Next phase', criteria=['next'], base_commit='abc123')
         view = self.q.instruction_status(handled)
         self.assertEqual((view['status'], view['instruction']), ('INSTRUCTION_READY', 'Next phase'))
         self.assertEqual(view['instruction_id'], fresh['instruction_id'])
 
-    def test_legacy_task_without_instruction_id(self):
+    def drop_instruction_id(self):
         with self.q.transaction() as (db, p):
             p.pop('instruction_id')
             db.execute('UPDATE phase SET data=? WHERE id=1', (json.dumps(p),))
-        self.assertEqual(self.q.instruction_status()['instruction'], 'First plan')
+
+    def test_legacy_task_gets_one_stable_id(self):
+        self.drop_instruction_id()
+        first = self.q.instruction_status()
+        self.assertEqual(first['instruction'], 'First plan')
+        self.assertTrue(first['instruction_id'])
+        # The assigned ID is persisted, so handing it back is acknowledged.
+        self.assertEqual(self.q.instruction_status(first['instruction_id'])['status'], 'ALREADY_HANDLED')
+        self.assertEqual(self.q.instruction_status()['instruction_id'], first['instruction_id'])
+        # Nothing pending while the worker is busy, and the ID survives it.
         self.q.claim('worker', 'worker')
-        self.assertEqual(self.q.send_instruction(stop=True)['status'], 'IN_PROGRESS')
-        self.assertEqual(self.q.instruction_status()['status'], 'STOP')
+        self.assertEqual(self.q.instruction_status(first['instruction_id'])['status'], 'IN_PROGRESS')
+        self.assertEqual(self.q.status()['instruction_id'], first['instruction_id'])
+
+    def pass_first_phase(self):
+        handled = self.q.instruction_status()['instruction_id']
+        w = self.q.claim('worker', 'worker')
+        self.q.report(w['lease_token'], 'one', {'passed': True})
+        r = self.q.claim('reviewer', 'reviewer')
+        self.q.review(r['lease_token'], r['report_id'], 'PASS', {'works': 'checked'}, '')
+        return handled
+
+    def test_second_phase_starts_with_fresh_state(self):
+        handled = self.pass_first_phase()
+        with self.assertRaisesRegex(QueueError, 'explicit criteria'):
+            self.q.send_instruction('Phase two without criteria')
+        self.q.send_instruction('Phase two', criteria=['New goal'], base_commit='def456')
+        p = self.q.status()
+        self.assertEqual((p['status'], p['criteria'], p['base_commit'], p['failure_count'],
+                          p['report'], p['review']), ('INSTRUCTION_READY', ['New goal'], 'def456', 0, None, None))
+        view = self.q.instruction_status(handled)
+        self.assertEqual((view['instruction'], view['repair']), ('Phase two', False))
+        archived = p['history'][-1]
+        self.assertEqual((archived['criteria'], archived['report']['passed'], archived['review']['verdict']),
+                         (['works'], True, 'PASS'))
+        self.assertTrue(archived['report_id'])
+        # The new phase reviews against its own criteria.
+        w = self.q.claim('worker', 'worker')
+        self.q.report(w['lease_token'], 'two', {'passed': True})
+        r = self.q.claim('reviewer', 'reviewer')
+        with self.assertRaisesRegex(QueueError, 'every frozen criterion'):
+            self.q.review(r['lease_token'], r['report_id'], 'PASS', {'works': 'stale'}, '')
+        self.assertEqual(self.q.review(r['lease_token'], r['report_id'], 'PASS', {'New goal': 'checked'}, '')['status'],
+                         'PASSED')
 
     def test_stop_and_restart(self):
         self.q.send_instruction(stop=True)

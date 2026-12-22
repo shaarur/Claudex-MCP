@@ -558,14 +558,18 @@ async def wait_for_instruction(project_path: str, task_id: str, last_instruction
 
 
 @mcp.tool()
-def send_instruction(project_path: str, task_id: str, prompt: str = '', stop: bool = False) -> dict:
+def send_instruction(project_path: str, task_id: str, prompt: str = '', stop: bool = False,
+                     criteria: list[str] | None = None, base_commit: str | None = None) -> dict:
     """Planner-side delivery of a new instruction to an idle task, or a stop request.
 
     stop=true asks a waiting worker to exit; it is not owner approval. A busy worker
-    finishes its current step first.
+    finishes its current step first. New work after PASS is a fresh phase and needs
+    explicit criteria and the current Git baseline (base_commit defaults to HEAD).
     """
-    _, q = queue_for(project_path, task_id)
-    return q.send_instruction(prompt, stop=stop)
+    root, q = queue_for(project_path, task_id)
+    if criteria is not None and not base_commit:
+        base_commit = git(root, 'rev-parse', 'HEAD').strip()
+    return q.send_instruction(prompt, stop=stop, criteria=criteria, base_commit=base_commit)
 
 
 @mcp.tool()

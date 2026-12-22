@@ -74,8 +74,10 @@ The old `cc-handoff` directory name remains for compatibility.
 - `wait_for_instruction` keeps the worker available between phases. Each
   instruction carries an `instruction_id`; a reconnect passes the last one
   handled and gets `ALREADY_HANDLED` instead of a repeat. `send_instruction`
-  delivers planner instructions or a STOP to an idle task only. Timeout,
-  STOP and expired-lease recovery do not create tasks, claims or reports.
+  delivers planner instructions or a STOP to an idle task only. New work
+  after PASS needs explicit criteria and the current Git baseline and is
+  archived in `history`. Timeout, STOP and expired-lease recovery do not
+  create tasks, claims or reports.
 
 ## Validation
 
