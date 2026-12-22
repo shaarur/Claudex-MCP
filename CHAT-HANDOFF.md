@@ -75,6 +75,12 @@ readable through `get_handoff_status`.
 
 ## Recovery and owner decisions
 
+Ordinary FAIL reviews return scoped repair instructions without a repair
+limit. The repair count remains visible. If progress requires a human
+decision, use BLOCKED or the owner approval flow and pause work.
+A recovery check or worker claim can resume tasks stopped solely by the
+previous repair limit. Explicit human blocks still require a decision.
+
 `recover_task` recovers expired reviewer leases within the existing retry
 budget. A writer with an expired lease moves to NEEDS_HUMAN. Resume it only
 after the owner confirms the old writer stopped, using

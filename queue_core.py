@@ -46,7 +46,7 @@ class Queue:
 
     @staticmethod
     def public(p):
-        return {k: v for k, v in p.items() if k != 'lease_token'} if p else None
+        return {**{k: v for k, v in p.items() if k != 'lease_token'}, 'max_retries': None} if p else None
 
     def save(self, db, p, detail):
         p['updated_at'] = self.clock()
@@ -62,7 +62,7 @@ class Queue:
             if p:
                 raise QueueError('This trial already has a phase; use a new trial directory')
             p = dict(phase_id=phase_id, status='INSTRUCTION_READY', prompt=prompt,
-                     next_prompt=prompt, criteria=criteria, failure_count=0, max_retries=2,
+                     next_prompt=prompt, criteria=criteria, failure_count=0, max_retries=None,
                      phase_version=0, report_id=None, report=None, lease_token=None,
                      lease_owner=None, lease_until=0, recovery_count=0)
             if metadata:
@@ -96,7 +96,7 @@ class Queue:
             p = self._assign_instruction_id()
         current = p.get('instruction_id')
         view = {'status': p['status'], 'instruction_id': current, 'phase_id': p.get('phase_id'),
-                'failure_count': p.get('failure_count', 0), 'max_retries': p.get('max_retries'),
+                'failure_count': p.get('failure_count', 0), 'max_retries': None,
                 'approval_reason': p.get('approval_reason'),
                 'repair': p['status'] == 'INSTRUCTION_READY' and p.get('failure_count', 0) > 0}
         if p.get('stop_requested'):
@@ -229,6 +229,14 @@ class Queue:
 
     def recover(self):
         with self.transaction() as (db, p):
+            if (p and p['status'] == 'NEEDS_HUMAN' and isinstance(p.get('max_retries'), int)
+                    and p['failure_count'] > p['max_retries'] and not p.get('evidence_only_review')
+                    and not p.get('stop_requested')):
+                last = db.execute('SELECT detail FROM events ORDER BY id DESC LIMIT 1').fetchone()
+                if last and last[0] in ('Review: FAIL', 'Report accepted; scan failed'):
+                    p.update(status='INSTRUCTION_READY', max_retries=None)
+                    self.new_instruction(p)
+                    return self.save(db, p, 'Resumed after removal of the repair limit')
             if p and p['status'] in ('IN_REVIEW', 'IN_PROGRESS') and p['lease_until'] <= self.clock():
                 expired_state = p['status']
                 p['recovery_count'] += 1
@@ -289,9 +297,8 @@ class Queue:
     def bounce(self, p, prompt):
         p['failure_count'] += 1
         p['next_prompt'] = prompt
-        p['status'] = 'NEEDS_HUMAN' if p['failure_count'] > p['max_retries'] else 'INSTRUCTION_READY'
-        if p['status'] == 'INSTRUCTION_READY':
-            self.new_instruction(p)
+        p['status'] = 'INSTRUCTION_READY'
+        self.new_instruction(p)
         self.clear_lease(p)
 
     @staticmethod

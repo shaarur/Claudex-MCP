@@ -112,7 +112,7 @@ def read_task(db_path):
             notice = None
     return {
         'phase_id': p.get('phase_id'), 'status': p.get('status'), 'report_id': p.get('report_id'),
-        'failure_count': p.get('failure_count', 0), 'max_retries': p.get('max_retries'),
+        'failure_count': p.get('failure_count', 0),
         'lease_owner': p.get('lease_owner'), 'lease_until': p.get('lease_until', 0),
         'plan_version': p.get('plan_version'), 'recovery_count': p.get('recovery_count', 0),
         'approval_reason': p.get('approval_reason'), 'expired_state': p.get('expired_state'),
@@ -449,7 +449,7 @@ def _task_html(t, root=None):
                  if t['lease_until'] > 1000000000 else 'expired')
         rows.append(f'<div class="muted">Lease: {_e(t["lease_owner"])} until {_e(until)}</div>')
     if t['failure_count']:
-        rows.append(f'<div class="muted">Repairs: {_e(t["failure_count"])}/{_e(t["max_retries"])}'
+        rows.append(f'<div class="muted">Repairs: {_e(t["failure_count"])}'
                     f'{" · recoveries " + _e(t["recovery_count"]) if t["recovery_count"] else ""}</div>')
     if t['approval_reason']:
         rows.append(f'<div><strong>Pending approval:</strong> {_e(t["approval_reason"])}</div>')

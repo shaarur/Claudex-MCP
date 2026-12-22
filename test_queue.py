@@ -27,12 +27,30 @@ class QueueTests(unittest.TestCase):
             claims = list(pool.map(lambda i: self.q.claim('worker', str(i)), range(8)))
         self.assertEqual(sum(c is not None for c in claims), 1)
 
-    def test_gate_failures_also_exhaust_retry_budget(self):
-        for attempt in range(3):
+    def test_gate_failures_keep_returning_repair_instructions(self):
+        for attempt in range(5):
             w = self.worker()
             self.q.report(w['lease_token'], str(attempt), {'passed': False, 'errors': 'test failed'})
-        self.assertEqual(self.q.status()['status'], 'NEEDS_HUMAN')
-        self.assertIsNone(self.worker())
+        self.assertEqual(self.q.status()['status'], 'INSTRUCTION_READY')
+        self.assertEqual(self.q.status()['failure_count'], 5)
+        self.assertIsNotNone(self.worker())
+
+    def test_legacy_retry_limit_does_not_stop_reviewer_repairs(self):
+        with self.q.transaction() as (db, phase):
+            phase['max_retries'] = 2
+            self.q.save(db, phase, 'Legacy task fixture')
+        for attempt in range(5):
+            worker = self.worker()
+            report = self.q.report(worker['lease_token'], str(attempt), {'passed': True})
+            reviewer = self.q.claim('reviewer', 'codex-test')
+            result = self.q.review(reviewer['lease_token'], report['report_id'], 'FAIL', {}, 'Fix the issue')
+            self.assertEqual(result['status'], 'INSTRUCTION_READY')
+        worker = self.worker()
+        report = self.q.report(worker['lease_token'], 'last', {'passed': True})
+        reviewer = self.q.claim('reviewer', 'codex-test')
+        evidence = {'correct output': 'checked', 'docstring': 'checked'}
+        self.assertEqual(self.q.review(reviewer['lease_token'], report['report_id'], 'PASS', evidence, '')['status'],
+                         'PASSED')
 
     def test_report_retry_is_idempotent(self):
         w = self.worker()
@@ -42,6 +60,18 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.q.status()['failure_count'], 1)
         with self.assertRaises(QueueError):
             self.q.report(w['lease_token'], 'same', {'passed': True})
+
+    def test_recovery_resumes_old_retry_limit_but_keeps_explicit_human_block(self):
+        for detail, expected in (('Review: FAIL', 'INSTRUCTION_READY'), ('Review: BLOCKED', 'NEEDS_HUMAN')):
+            with self.subTest(detail=detail):
+                with self.q.transaction() as (db, phase):
+                    phase.update(status='NEEDS_HUMAN', max_retries=2, failure_count=3,
+                                 next_prompt='Existing repair instructions')
+                    self.q.save(db, phase, detail)
+                result = self.q.recover()
+                self.assertEqual(result['status'], expected)
+                self.assertEqual(result['next_prompt'], 'Existing repair instructions')
+                self.assertEqual(result['failure_count'], 3)
 
     def test_review_requires_all_acceptance_evidence(self):
         r = self.ready()

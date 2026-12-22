@@ -1,0 +1,38 @@
+#!/usr/bin/env python
+"""Advance the Claudex Mcp patch version for each project commit."""
+import re
+import subprocess
+from pathlib import Path
+
+
+def git(*arguments):
+    return subprocess.check_output(["git", *arguments], text=True)
+
+
+def parse_version(text):
+    version = text.strip()
+    if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+        raise SystemExit("VERSION must contain major.minor.patch.")
+    return tuple(map(int, version.split(".")))
+
+
+def main():
+    staged = set(git("diff", "--cached", "--name-only", "-z").split("\0")) - {""}
+    if not staged:
+        return
+    previous = parse_version(git("show", "HEAD:VERSION"))
+    if "VERSION" in staged:
+        if parse_version(git("show", ":VERSION")) <= previous:
+            raise SystemExit("Stage a VERSION greater than the current release.")
+        return
+
+    path = Path("VERSION")
+    if parse_version(path.read_text(encoding="utf-8")) != previous:
+        raise SystemExit("Stage the edited VERSION or restore it before committing.")
+    major, minor, patch = previous
+    path.write_text(f"{major}.{minor}.{patch + 1}\n", encoding="utf-8")
+    subprocess.run(["git", "add", "--", "VERSION"], check=True)
+
+
+if __name__ == "__main__":
+    main()

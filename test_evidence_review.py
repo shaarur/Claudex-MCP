@@ -33,6 +33,11 @@ class EvidenceReviewTests(unittest.TestCase):
                                   dict(g.snapshot(root, base, code), passed=True))
                 reviewer = q.claim('reviewer', 'test')
                 q.review(reviewer['lease_token'], report['report_id'], 'FAIL', {}, 'Provide screenshot')
+            worker = q.claim('worker', 'test')
+            report = q.report(worker['lease_token'], 'human-gate',
+                              dict(g.snapshot(root, base, code), passed=True))
+            reviewer = q.claim('reviewer', 'test')
+            q.review(reviewer['lease_token'], report['report_id'], 'BLOCKED', {}, 'Owner must provide screenshot')
             old = q.status()
             self.assertEqual(old['status'], 'NEEDS_HUMAN')
             (root / 'screen.png').write_bytes(PNG)
