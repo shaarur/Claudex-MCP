@@ -11,7 +11,8 @@ session:
 The supervisor holds an OS file lock for its whole life, so a second start
 cannot create a duplicate. It restarts a crashed server child with backoff
 and exits on stop, another instance taking over, or --exit-with <pid> (the
-MCP server process) ending. State lives in %LOCALAPPDATA%\\cc-handoff\\dashboard.
+MCP server process) ending, but only when no other MCP client still uses it.
+State lives in %LOCALAPPDATA%\\cc-handoff\\dashboard.
 """
 import argparse
 import json
@@ -30,6 +31,7 @@ DIR = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / '.local' / 'share'))
 LOCK = DIR / 'dashboard.lock'
 STATUS = DIR / 'status.json'
 LOG = DIR / 'dashboard.log'
+CLIENTS = DIR / 'clients'
 HERE = Path(__file__).resolve().parent
 BACKOFF = [1, 2, 5, 10, 30]
 
@@ -122,6 +124,34 @@ def verify(seconds=8, port=PORT):
     return wait_until(lambda: probe(port), seconds)
 
 
+# --- MCP client registrations -------------------------------------------------
+
+def register_client(pid=None):
+    """Record this MCP server as a dashboard user so another client's exit cannot stop it."""
+    pid = pid or os.getpid()
+    CLIENTS.mkdir(parents=True, exist_ok=True)
+    (CLIENTS / str(pid)).write_text(str(time.time()), encoding='utf-8')
+    for stale in CLIENTS.iterdir():
+        if stale.stem != str(pid) and not pid_alive(int(stale.stem)):
+            stale.unlink(missing_ok=True)
+    return pid
+
+
+def unregister_client(pid=None):
+    """Drop this client; return how many other live MCP clients still use the dashboard."""
+    pid = pid or os.getpid()
+    (CLIENTS / str(pid)).unlink(missing_ok=True)
+    remaining = 0
+    for entry in CLIENTS.iterdir() if CLIENTS.is_dir() else []:
+        if pid_alive(int(entry.stem)):
+            remaining += 1
+        else:
+            entry.unlink(missing_ok=True)
+    return remaining
+
+
+# --- lifecycle ---------------------------------------------------------------
+
 def spawn_supervisor(port=PORT, exit_with=None):
     DIR.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, '-X', 'utf8', str(HERE / 'service.py'), 'run', '--port', str(port)]
@@ -143,7 +173,8 @@ def start(port=PORT, exit_with=None, spawn=None):
         return {'running': True, 'verified': True, 'url': url(port), 'started': False,
                 'pid': read_status().get('supervisor_pid')}
     if port_in_use(port):
-        return {'running': True, 'verified': False, 'url': url(port), 'started': False,
+        # Another program owns the port: not verified as the dashboard, so not running.
+        return {'running': False, 'verified': False, 'url': url(port), 'started': False, 'port_conflict': True,
                 'reason': f'Port {port} is used by another program; the dashboard was not started.'}
     if exit_with and not pid_alive(int(exit_with)):
         # Never start a supervisor that would immediately exit because its owner is gone.
@@ -153,15 +184,15 @@ def start(port=PORT, exit_with=None, spawn=None):
     if lock is None:
         # A supervisor exists but is still booting or restarting.
         ok = verify(8, port)
-        return {'running': True, 'verified': ok, 'url': url(port), 'started': False,
+        return {'running': ok, 'verified': ok, 'url': url(port), 'started': False,
                 'pid': read_status().get('supervisor_pid'),
                 'reason': None if ok else 'A dashboard supervisor is starting but has not answered yet.'}
     lock.close()
     (spawn or spawn_supervisor)(port, exit_with)
     ok = verify(8, port)
-    return {'running': True, 'verified': ok, 'url': url(port), 'started': True,
+    return {'running': ok, 'verified': ok, 'url': url(port), 'started': True,
             'pid': read_status().get('supervisor_pid'),
-            'reason': None if ok else 'Started, but no HTTP answer yet; check the dashboard log.'}
+            'reason': None if ok else 'Started, but no verified HTTP answer yet; check the dashboard log.'}
 
 
 def stop(port=PORT):
@@ -173,6 +204,14 @@ def stop(port=PORT):
         wait_until(lambda: not pid_alive(pid), 15)
     still = probe(port) or port_in_use(port)
     return {'running': still, 'stopped': not still, 'pid': pid}
+
+
+def shutdown(port=PORT, pid=None):
+    """Called when one MCP client exits: stop only if no other live MCP client remains."""
+    remaining = unregister_client(pid)
+    if remaining:
+        return {'stopped': False, 'remaining_clients': remaining}
+    return dict(stop(port), remaining_clients=0)
 
 
 def _install_stop_signals(event):
@@ -195,11 +234,13 @@ def supervisor(port=PORT, exit_with=None):
     import threading
     event = threading.Event()
     _install_stop_signals(event)
+    if exit_with and not pid_alive(int(exit_with)):
+        # A new supervisor whose owner is already gone would only spawn a child to orphan it.
+        handle.close()
+        return 0
     child = None
     restarts = 0
-    # Follow the owner process only if it is alive now, so an already running service
-    # is never torn down by a later start whose short-lived caller has exited.
-    follow = int(exit_with) if exit_with and pid_alive(int(exit_with)) else None
+    follow = int(exit_with) if exit_with else None
     write_status(supervisor_pid=os.getpid(), port=port, started_at=time.time(),
                  stop_requested=False, child_pid=None, crashes=0)
     try:

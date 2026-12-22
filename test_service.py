@@ -46,7 +46,7 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(second['started'])
         self.assertFalse(second['verified'])
 
-    def test_port_held_by_another_program_is_not_claimed(self):
+    def test_port_held_by_another_program_is_not_running(self):
         import socket
         with socket.socket() as other:
             other.bind((service.HOST, 0))
@@ -55,7 +55,10 @@ class ServiceTests(unittest.TestCase):
             calls = []
             with patch.object(service, 'spawn_supervisor', side_effect=lambda *a, **k: calls.append(a)):
                 result = service.start(port)
+        # A different program on the port is a conflict, never a verified dashboard.
+        self.assertFalse(result['running'])
         self.assertFalse(result['verified'])
+        self.assertTrue(result['port_conflict'])
         self.assertIn('another program', result['reason'])
         self.assertEqual(calls, [])
 
@@ -82,20 +85,55 @@ class ServiceTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 20)
         self.assertIsNone(service.read_status().get('supervisor_pid'))
 
-    def test_dead_owner_does_not_tear_down_the_supervisor(self):
-        """A start whose caller already exited must not stop an otherwise healthy service."""
-        import threading
+    def test_new_supervisor_with_dead_owner_spawns_nothing(self):
+        """A new supervisor whose owner already exited returns instead of orphaning a child."""
         gone = subprocess.Popen([sys.executable, '-c', 'pass'])
         gone.wait()
-        port = self.port()
-        thread = threading.Thread(target=service.supervisor, args=(port, gone.pid), daemon=True)
-        thread.start()
-        self.addCleanup(lambda: (service.write_status(stop_requested=True), thread.join(15)))
-        self.assertTrue(service.wait_until(lambda: service.probe(port, timeout=0.5), 15))
-        self.assertTrue(thread.is_alive(), 'the supervisor followed a dead owner and exited')
-        service.write_status(stop_requested=True)
-        thread.join(20)
-        self.assertFalse(thread.is_alive())
+        started = time.monotonic()
+        self.assertEqual(service.supervisor(self.port(), exit_with=gone.pid), 0)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIsNone(service.read_status().get('child_pid'))
+        self.assertIsNone(service.read_status().get('supervisor_pid'))
+
+    def test_one_client_exit_does_not_stop_a_shared_dashboard(self):
+        other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        self.addCleanup(other.kill)
+        # This test process is itself a registered MCP client at import time.
+        me, mine, theirs = service.os.getpid(), 111111, other.pid
+        # Leftover entries from a crashed run would skew the count; this run owns the directory.
+        for entry in service.CLIENTS.iterdir() if service.CLIENTS.is_dir() else []:
+            entry.unlink()
+        (service.CLIENTS / str(me)).write_text('this run', encoding='utf-8')
+        live = (me, mine, theirs)
+        with patch.object(service, 'pid_alive', side_effect=lambda pid: int(pid) in live):
+            service.register_client(mine)
+            service.register_client(theirs)
+            with patch.object(service, 'stop') as stop:
+                result = service.shutdown(pid=mine)
+            stop.assert_not_called()
+            self.assertEqual(result['remaining_clients'], 2)
+            self.assertFalse((service.CLIENTS / str(mine)).exists())
+            # Only when the last live client exits is the dashboard stopped, after a real check.
+            self.addCleanup(lambda: [(service.CLIENTS / str(p)).unlink(missing_ok=True) for p in (me, theirs)])
+            with patch.object(service, 'stop', return_value={'running': False, 'stopped': True}) as stop:
+                result = service.shutdown(pid=me)
+            self.assertEqual(result['remaining_clients'], 1)
+            self.assertFalse((service.CLIENTS / str(me)).exists())
+            stop.assert_not_called()
+            with patch.object(service, 'stop', return_value={'running': False, 'stopped': True}) as stop:
+                result = service.shutdown(pid=theirs)
+            stop.assert_called_once()
+            self.assertTrue(result['stopped'])
+
+    def test_stale_client_registrations_are_pruned(self):
+        gone = subprocess.Popen([sys.executable, '-c', 'pass'])
+        gone.wait()
+        service.CLIENTS.mkdir(parents=True, exist_ok=True)
+        (service.CLIENTS / str(gone.pid)).write_text('old', encoding='utf-8')
+        me = 222222
+        with patch.object(service, 'pid_alive', side_effect=lambda pid: int(pid) == me):
+            service.register_client(me)
+            self.assertEqual([p.name for p in service.CLIENTS.iterdir()], [str(me)])
 
     def test_stop_verifies_port_is_free(self):
         result = service.stop(self.port())

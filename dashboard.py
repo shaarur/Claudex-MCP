@@ -137,13 +137,17 @@ def _task_id(key):
 
 
 def _project_label(folder):
+    """Short display name: the first words of the bound plan, else a hash prefix."""
     binding = folder / 'codex-binding.json'
     if binding.exists():
         try:
             plan = json.loads(binding.read_text(encoding='utf-8')).get('project_plan', '')
             first = next((ln.strip('# ').strip() for ln in plan.splitlines() if ln.strip()), '')
+            first = first.split('.')[0].strip()
             if first:
-                return first[:60]
+                words = first.split()
+                short = ' '.join(words[:4])
+                return short + ('…' if len(words) > 4 else '')
         except (OSError, ValueError):
             pass
     return folder.name[:12]
@@ -273,17 +277,17 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Claudex Mcp dashboard</title>
 <style>
-:root{color-scheme:light;--bg:#f6f7f9;--surface:#ffffff;--surface-2:#eef0f3;--fg:#14181f;--muted:#57606b;
---line:#dde1e6;--line-strong:#c3c9d1;--accent:#15803d;--accent-fg:#ffffff;--info:#0b5cad;--warn:#9a6700;
---bad:#b42318;--ok:#15803d;--neutral:#57606b;--radius:10px;--gap:16px;
+:root{color-scheme:light;--bg:#f4f6f9;--surface:#ffffff;--surface-2:#eaeef3;--fg:#0e1726;--muted:#52606d;
+--line:#d9e0e7;--line-strong:#b7c2cc;--accent:#0d9488;--accent-fg:#ffffff;--info:#0e7490;--warn:#9a6700;
+--bad:#b42318;--ok:#0f7b5f;--neutral:#52606d;--radius:10px;--gap:16px;
 --font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
 --mono:ui-monospace,"SFMono-Regular","JetBrains Mono",Consolas,"Liberation Mono",monospace}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0f141a;
---surface:#161d26;--surface-2:#1d2631;--fg:#e8edf3;--muted:#9aa6b2;--line:#27313d;--line-strong:#3a4654;
---accent:#22c55e;--accent-fg:#08130b;--info:#6cb6ff;--warn:#d4a72c;--bad:#f97066;--ok:#4ac26b;--neutral:#9aa6b2}}
-:root[data-theme="dark"]{color-scheme:dark;--bg:#0f141a;--surface:#161d26;--surface-2:#1d2631;--fg:#e8edf3;
---muted:#9aa6b2;--line:#27313d;--line-strong:#3a4654;--accent:#22c55e;--accent-fg:#08130b;--info:#6cb6ff;
---warn:#d4a72c;--bad:#f97066;--ok:#4ac26b;--neutral:#9aa6b2}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0a1220;
+--surface:#101b2c;--surface-2:#16243a;--fg:#e3ecf3;--muted:#8fa3b5;--line:#1f2f45;--line-strong:#31465f;
+--accent:#2dd4bf;--accent-fg:#04201d;--info:#67c7e0;--warn:#e0b341;--bad:#f47166;--ok:#3ecf9a;--neutral:#8fa3b5}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0a1220;--surface:#101b2c;--surface-2:#16243a;
+--fg:#e3ecf3;--muted:#8fa3b5;--line:#1f2f45;--line-strong:#31465f;--accent:#2dd4bf;--accent-fg:#04201d;
+--info:#67c7e0;--warn:#e0b341;--bad:#f47166;--ok:#3ecf9a;--neutral:#8fa3b5}
 *{box-sizing:border-box}html{scrollbar-color:var(--line-strong) transparent}
 body{margin:0;color:var(--fg);background:var(--bg);font:15px/1.55 var(--font);-webkit-font-smoothing:antialiased}
 ::selection{background:color-mix(in srgb,var(--accent) 30%,transparent)}
@@ -299,11 +303,12 @@ border-bottom:1px solid var(--line)}
 .seg button[aria-pressed="true"]{background:var(--surface-2);color:var(--fg)}
 .seg button:focus-visible{outline:2px solid var(--info);outline-offset:-2px}
 #stamp{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
-.layout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:24px;max-width:1440px;margin:0 auto;padding:24px 20px 60px}
-nav{position:sticky;top:72px;align-self:start}
-nav h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 8px;font-weight:600}
-nav a{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:7px 10px;border-radius:8px;
-color:var(--fg);text-decoration:none;font-size:14px;overflow-wrap:anywhere;min-width:0}
+.layout{display:grid;grid-template-columns:216px minmax(0,1fr);gap:24px;max-width:1440px;margin:0 auto;padding:22px 20px 60px}
+nav{position:sticky;top:72px;align-self:start;padding:4px 0}
+nav h2{font-size:11px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);margin:0 0 6px;font-weight:600}
+nav a{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:6px 9px;border-radius:7px;
+color:var(--fg);text-decoration:none;font-size:13.5px;min-width:0}
+nav a .label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 nav a .n{flex:none}
 nav a:hover{background:var(--surface-2)}nav a[aria-current="page"]{background:var(--surface-2);font-weight:600}
 nav .n{color:var(--muted);font-variant-numeric:tabular-nums}
@@ -511,8 +516,9 @@ def _nav(projects, current=None, filter_name='all', approvals=0):
     links += '<h2 style="margin-top:16px">Projects</h2>'
     for p in projects:
         query = f'?key={_e(p["key"])}' + ('' if filter_name == 'all' else f'&amp;filter={_e(filter_name)}')
-        links += (f'<a href="/project{query}"{" aria-current=page" if current == p["key"] else ""}>'
-                  f'{_e(p["label"])}<span class="n">{_e(len(p["tasks"]))}</span></a>')
+        links += (f'<a href="/project{query}" title="{_e(p["label"])}"'
+                  f'{" aria-current=page" if current == p["key"] else ""}>'
+                  f'<span class="label">{_e(p["label"])}</span><span class="n">{_e(len(p["tasks"]))}</span></a>')
     if not projects:
         links += '<div class="empty">No projects yet.</div>'
     return f'<nav aria-label="Dashboard sections">{links}</nav>'
@@ -529,13 +535,14 @@ def _tiles(data):
         return (f'<div class="tile"><div class="k">{_e(title)}</div><div class="v">{_e(value)}</div>'
                 f'<div class="sub">{_e(sub)}</div></div>')
 
+    in_progress = counts.get('IN_PROGRESS', 0) + counts.get('IN_REVIEW', 0)
+    awaiting = counts.get('READY_FOR_REVIEW', 0)
+    decisions = len(data['approvals']) + len(data['human'])
     return ('<div class="tiles">'
-            + tile('Projects', len(data['projects']), 'in the queue')
-            + tile('Tasks', sum(counts.values()), 'across all projects')
-            + tile('Pending', data['pending'], 'worker or reviewer action')
-            + tile('Approvals', len(data['approvals']), 'awaiting owner')
-            + tile('Needs human', len(data['human']), 'blocked or exhausted')
-            + tile('Passed', counts.get('PASSED', 0), 'completed tasks')
+            + tile('Active projects', len(data['projects']), 'in the queue')
+            + tile('Tasks in progress', in_progress, 'claimed by worker or reviewer')
+            + tile('Reports awaiting review', awaiting, 'ready for the Codex reviewer')
+            + tile('Decisions awaiting owner', decisions, 'approvals and human gates')
             + '</div>')
 
 
@@ -585,12 +592,14 @@ def _health_panel(data):
         color = {'completed': 'var(--ok)', 'acknowledged': 'var(--ok)', 'queued': 'var(--info)',
                  'sending': 'var(--warn)', 'failed': 'var(--bad)', 'unknown': 'var(--bad)'}.get(state, 'var(--neutral)')
         rows += (f'<div class="hbar" style="color:{color}"><span>{_e(state)}</span>'
-                 f'<span class="bar"><span style="width:{round(100 * n / total)}%"></span></span>'
+                 f'<span class="bar" role="img" aria-label="{_e(n)} of {_e(total)}">'
+                 f'<span style="width:{round(100 * n / total)}%"></span></span>'
                  f'<span class="mono">{_e(n)}</span></div>')
-    health = (rows if states else
-              '<div class="empty">No notifications recorded yet.</div>')
+    health = rows if states else (
+        '<div class="empty">No review notifications recorded yet. '
+        'Counts appear here once a report is submitted.</div>')
     agents = ''.join(f'<li>{_e(owner)} holds {_e(n)} lease(s)</li>' for owner, n in sorted(data['agents'].items()))
-    return (f'<section class="panel" id="health"><h2>Notification health</h2>'
+    return (f'<section class="panel" id="health"><h2>MCP &amp; delivery health</h2>'
             f'<p class="muted">Delivery state of the latest review notification per task.</p>{health}'
             f'<h3>Active agents</h3>' + (f'<ul>{agents}</ul>' if agents else
                                         '<div class="empty">No active leases.</div>') + '</section>')
@@ -614,8 +623,8 @@ def render_index(data, interval=15, root=None):
         f'{_e(data["pending"])} pending · queue at <span class="mono">{_e(data["state_dir"])}</span>. '
         f'The page refreshes only when idle, and open details and scroll position are kept.</p></div>'
         + _tiles(data)
-        + f'<div class="grid2">{_activity_panel(data)}{_health_panel(data)}</div>'
-        + f'<div class="grid2">{_reviews_panel(data)}{_approvals_panel(data)}</div>'
+        + f'<div class="grid2">{_health_panel(data)}{_activity_panel(data)}</div>'
+        + f'<div class="grid2">{_approvals_panel(data)}{_reviews_panel(data)}</div>'
         + '<h2 style="margin-top:8px">Projects</h2>'
         + (_project_cards(data, root) or '<div class="panel empty">No projects in the queue.</div>'))
     return _page(body, _nav(data['projects'], approvals=len(data['approvals'])),

@@ -666,10 +666,14 @@ def start_dashboard():
 
 
 if __name__ == '__main__':
-    dashboard = None if os.environ.get('CLAUDEX_DASHBOARD') == 'off' else start_dashboard()
+    managed = os.environ.get('CLAUDEX_DASHBOARD') != 'off'
+    dashboard = None
+    if managed:
+        service.register_client()
+        dashboard = start_dashboard()
     try:
         mcp.run(transport='stdio')
     finally:
-        # The dashboard is managed by this MCP service; it stops when the service shuts down.
-        if dashboard and dashboard.get('running') and service.probe():
-            service.stop()
+        # The dashboard stops with the last MCP client, and only after a real check.
+        if managed:
+            service.shutdown()
