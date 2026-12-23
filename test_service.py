@@ -75,27 +75,51 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_probe_requires_a_real_dashboard_answer(self):
+        import dashboard
+        import threading
         port = self.port()
         self.assertFalse(service.probe(port, timeout=0.5))
-        httpd = None
+        # Another program serving HTML (even one saying Claudex) on the port is not this dashboard.
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Fake(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'<html><title>Claudex</title></html>'
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        fake = ThreadingHTTPServer(('127.0.0.1', port), Fake)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
         try:
-            import dashboard
-            httpd = dashboard.serve(port)
-            import threading
-            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            self.assertFalse(service.probe(port, timeout=0.5), 'probe trusted a non-API server')
+        finally:
+            fake.shutdown()
+            fake.server_close()
+        real = dashboard.ThreadingHTTPServer(('127.0.0.1', port), dashboard.make_handler(
+            self.dir / 'queue', self.dir / 'dist'))
+        threading.Thread(target=real.serve_forever, daemon=True).start()
+        try:
             self.assertTrue(service.probe(port))
         finally:
-            if httpd:
-                httpd.shutdown()
-                httpd.server_close()
+            real.shutdown()
+            real.server_close()
 
-    def test_live_owner_ends_the_supervisor(self):
+    def test_live_owner_exiting_does_not_end_the_supervisor(self):
+        import threading
         owner = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'])
-        started = time.monotonic()
-        self.assertEqual(service.supervisor(self.port(), exit_with=owner.pid), 0)
+        thread = threading.Thread(target=service.supervisor, args=(self.port(), owner.pid), daemon=True)
+        thread.start()
         owner.wait()
-        self.assertLess(time.monotonic() - started, 20)
-        self.assertIsNone(service.read_status().get('supervisor_pid'))
+        time.sleep(4)  # longer than the poll interval
+        self.assertTrue(thread.is_alive(), 'supervisor followed its owner out')
+        service.write_status(stop_requested=True)
+        thread.join(20)
+        self.assertFalse(thread.is_alive())
 
     def test_new_supervisor_with_dead_owner_spawns_nothing(self):
         """A new supervisor whose owner already exited returns instead of orphaning a child."""
@@ -126,20 +150,20 @@ class ServiceTests(unittest.TestCase):
             stop.assert_not_called()
             self.assertEqual(result['remaining_clients'], 2)
             self.assertFalse((service.CLIENTS / str(mine)).exists())
-            # Only when the last live client exits is the dashboard stopped, after a real check.
+            # A client exiting never stops the dashboard, not even the last one.
             self.addCleanup(lambda: [(service.CLIENTS / str(p)).unlink(missing_ok=True) for p in (me, theirs)])
-            with patch.object(service, 'stop', return_value={'running': False, 'stopped': True}) as stop:
+            with patch.object(service, 'stop') as stop:
                 result = service.shutdown(pid=me)
             self.assertEqual(result['remaining_clients'], 1)
             self.assertFalse((service.CLIENTS / str(me)).exists())
             stop.assert_not_called()
-            with patch.object(service, 'stop', return_value={'running': False, 'stopped': True}) as stop:
+            with patch.object(service, 'stop') as stop:
                 result = service.shutdown(pid=theirs)
-            stop.assert_called_once()
-            self.assertTrue(result['stopped'])
+            stop.assert_not_called()
+            self.assertFalse(result['stopped'])
 
-    def test_supervisor_outlives_its_owner_until_the_last_client_exits(self):
-        """The real supervisor loop, not a mock: two clients, then one exits, then the last."""
+    def test_supervisor_keeps_serving_after_every_client_exits(self):
+        """The real supervisor loop, not a mock: it survives its owner and all clients until an explicit stop."""
         import threading
         port = self.port()
         owner = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])
@@ -156,11 +180,15 @@ class ServiceTests(unittest.TestCase):
             self.assertTrue(service.wait_until(lambda: service.probe(port, timeout=0.5), 20))
             owner.wait()  # the original MCP client exits
             time.sleep(4)  # longer than the poll interval
-            self.assertTrue(thread.is_alive(), 'supervisor stopped while another client was registered')
-            self.assertTrue(service.probe(port, timeout=1), 'dashboard stopped serving')
-            # The last client exits: the supervisor now stops on its own.
+            self.assertTrue(thread.is_alive(), 'supervisor stopped when its owner exited')
+            # Even the last client exiting does not stop it.
             live.discard(first)
             live.discard(second)
+            time.sleep(4)
+            self.assertTrue(thread.is_alive(), 'supervisor stopped when the last client exited')
+            self.assertTrue(service.probe(port, timeout=1), 'dashboard stopped serving')
+            # Only an explicit stop ends it.
+            service.write_status(stop_requested=True)
             thread.join(20)
             self.assertFalse(thread.is_alive())
 

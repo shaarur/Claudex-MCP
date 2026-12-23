@@ -1,6 +1,5 @@
 import http.client
 import json
-import sqlite3
 import tempfile
 import threading
 import unittest
@@ -14,12 +13,15 @@ class DashboardTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.state = Path(tmp.name)
+        self.state = Path(tmp.name) / 'projects'
         self.folder = self.state / 'project-key'
-        self.folder.mkdir()
+        self.folder.mkdir(parents=True)
         self.now = 1000.0
         self.q = Queue(self.folder / 'task-key.db', clock=lambda: self.now)
         self.q.create('phase-1', 'Implement greeting', ['correct output', 'docstring'])
+
+    def snapshot(self):
+        return dashboard.collect_queue_snapshot(self.state)
 
     def worker_report(self):
         w = self.q.claim('worker', 'cc-test')
@@ -27,85 +29,90 @@ class DashboardTests(unittest.TestCase):
                                                      'summary': 'done', 'images': []})
         return w
 
-    def test_counts_and_task_summary(self):
+    def test_real_queue_tables_are_read(self):
+        # The live queue keeps one task per DB in the single-row phase table.
+        data = self.snapshot()
+        self.assertEqual((data['source'], data['projectCount'], len(data['tasks'])), ('sqlite-ro', 1, 1))
+        task = data['tasks'][0]
+        self.assertEqual((task['id'], task['projectKey'], task['title']), ('phase-1', 'project-key', 'Implement greeting'))
+        self.assertEqual(len(task['criteria']), 2)
+        self.assertTrue(data['events'])
+        self.assertEqual(data['errors'], [])
+
+    def test_report_and_status_are_mapped(self):
         self.worker_report()
-        data = dashboard.collect(self.state)
-        self.assertEqual(data['totals'], {'READY_FOR_REVIEW': 1})
-        self.assertEqual(data['pending'], 1)
-        task = data['projects'][0]['tasks'][0]
-        self.assertEqual(task['phase_id'], 'phase-1')
-        self.assertEqual(task['task_id'], 'task-key')
-        self.assertEqual(task['report']['summary'], 'done')
-        self.assertTrue(task['events'])
+        task = self.snapshot()['tasks'][0]
+        self.assertEqual(task['status'], 'READY_FOR_REVIEW')
+        self.assertEqual(task['summary'], 'done')
+        self.assertTrue(any('Report accepted' in e['msg'] for e in task['audit']))
+
+    def test_descriptions_are_short(self):
+        long_prompt = ('Create index.html only. Make a simple welcome page with a heading, a paragraph '
+                       'and a link, then add more and more detail that nobody reads on a card.')
+        self.q.send_instruction(long_prompt)
+        task = self.snapshot()['tasks'][0]
+        self.assertEqual(task['title'], 'Create index.html only')
+        self.assertLessEqual(len(task['summary']), 101)
+        self.assertLessEqual(len(task['title']), 101)
+
+    def test_binding_plan_title_and_lock_state(self):
+        (self.folder / 'codex-binding.json').write_text(json.dumps({
+            'thread_id': '01a29903-358d-7dd3-acc0-4c7fff8dd9aa',
+            'project_plan': 'Claudex Mcp self-maintenance. Extra detail follows.',
+            'plan_hash': 'abcdef1234567890', 'plan_version': 2}), encoding='utf-8')
+        project = self.snapshot()['projects'][0]
+        self.assertEqual(project['bindingState'], 'Plan Locked')
+        self.assertEqual(project['planTitle'], 'Claudex Mcp self-maintenance')
+        self.assertEqual(project['bindingCode'], 'abcdef1234567890'[:16])
 
     def test_lease_token_is_never_exposed(self):
         w = self.q.claim('worker', 'cc-test')
-        data = dashboard.collect(self.state)
-        self.assertNotIn(w['lease_token'], json.dumps(data))
-        self.assertNotIn('lease_token', json.dumps(data))
+        text = json.dumps(self.snapshot())
+        self.assertNotIn(w['lease_token'], text)
+        self.assertNotIn('lease_token', text)
 
-    def test_old_schema_without_notifications_table(self):
-        db = sqlite3.connect(self.q.path)
-        db.execute('DROP TABLE notifications')
-        db.commit()
-        db.close()
-        task = dashboard.collect(self.state)['projects'][0]['tasks'][0]
-        self.assertIsNone(task['notification'])
+    def test_missing_queue_dir_is_handled(self):
+        data = dashboard.collect_queue_snapshot(self.state / 'missing')
+        self.assertEqual((data['source'], data['queueDirExists'], data['tasks']), ('unavailable', False, []))
 
-    def test_project_key_cannot_escape_state_dir(self):
-        self.assertIsNone(dashboard.project_detail('..', self.state))
-        self.assertIsNone(dashboard.project_detail('missing', self.state))
-        self.assertIsNone(dashboard.project_detail(str(self.state), self.state))
-        self.assertEqual(dashboard.project_detail('project-key', self.state)['label'], 'project-key')
+    def test_static_path_cannot_escape_dist(self):
+        dist = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__('shutil').rmtree(dist, ignore_errors=True))
+        (dist / 'index.html').write_text('<html>ok</html>', encoding='utf-8')
+        (dist.parent / 'secret.txt').write_text('secret', encoding='utf-8')
+        port, httpd = self.serve(dist_dir=dist)
+        status, body = self.get(port, '/../secret.txt')
+        self.assertIn(status, (403, 404))
+        self.assertNotIn(b'secret', body)
+        self.assertEqual(self.get(port, '/')[0], 200)
 
-    def test_html_is_escaped(self):
-        other = self.state / 'other'
-        other.mkdir()
-        (other / 'codex-binding.json').write_text(json.dumps({'thread_id': 'x', 'project_plan': '<b>plan</b>\nrest'}),
-                                                 encoding='utf-8')
-        page = dashboard.render_index(dashboard.collect(self.state))
-        self.assertIn('&lt;b&gt;plan&lt;/b&gt;', page)
-        self.assertNotIn('<b>plan</b>', page)
-
-    def test_refresh_pauses_while_reading(self):
-        page = dashboard.render_index(dashboard.collect(self.state))
-        # Auto-refresh waits for an idle page instead of reloading on a timer.
-        self.assertIn("details[open]", page)
-        self.assertIn('refresh paused', page)
-        self.assertIn('document.hidden', page)
-        self.assertNotIn('setTimeout(() => location.reload()', page)
-
-    def serve(self):
-        httpd = dashboard.serve(0, self.state)
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
+    def serve(self, dist_dir=None):
+        handler = dashboard.make_handler(self.state, dist_dir or Path('missing-dist'))
+        httpd = dashboard.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
-        return httpd.server_address[1]
+        return httpd.server_address[1], httpd
 
-    def get(self, port, path, host='127.0.0.1'):
+    def get(self, port, path, host=None, method='GET'):
         conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
         self.addCleanup(conn.close)
-        conn.request('GET', path, headers={'Host': host})
-        return conn.getresponse()
+        conn.request(method, path, headers={'Host': host or f'127.0.0.1:{port}'})
+        response = conn.getresponse()
+        return response.status, response.read()
 
-    def test_serves_loopback_pages_only(self):
-        port = self.serve()
-        ok = self.get(port, '/')
-        self.assertEqual(ok.status, 200)
-        self.assertIn(b'phase-1', ok.read())
-        self.assertEqual(self.get(port, '/', host='evil.example').status, 403)
-        self.assertEqual(self.get(port, '/project?key=..').status, 404)
-        detail = self.get(port, '/project?key=project-key')
-        self.assertEqual(detail.status, 200)
-        self.assertIn(b'Implement greeting', detail.read())
+    def test_serves_api_loopback_only(self):
+        port, _ = self.serve()
+        status, body = self.get(port, '/api/queue')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['tasks'][0]['id'], 'phase-1')
+        self.assertEqual(self.get(port, '/api/queue', host='evil.example')[0], 403)
+        self.assertEqual(self.get(port, '/api/other')[0], 404)
 
     def test_write_methods_are_rejected(self):
-        port = self.serve()
-        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-        self.addCleanup(conn.close)
-        conn.request('POST', '/', body=b'{}')
-        self.assertEqual(conn.getresponse().status, 405)
+        port, _ = self.serve()
+        for method in ('POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'):
+            self.assertEqual(self.get(port, '/api/queue', method=method)[0], 405, method)
 
 
 if __name__ == '__main__':
