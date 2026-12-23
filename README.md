@@ -1,13 +1,26 @@
-# Claudex Mcp
+# Claudex MCP
 
-A local MCP server that connects a coding agent (the worker) with a review
-agent (the planner/reviewer) through a durable local queue, so neither has to
-relay reports to you by hand. Ships with a read-only localhost dashboard.
+<p align="center">
+  <img src="docs/images/hero-dashboard.jpeg" alt="Claudex MCP dashboard hero" width="100%">
+</p>
+
+**AI Agent Handoff, Task Board & Review Dashboard** — a local MCP server that
+connects a coding agent (the worker) with a review agent (the planner/reviewer)
+through a durable local queue, so neither has to relay reports to you by hand.
+Ships with a read-only localhost dashboard.
 
 Built for the pairing of Claude Code (cc-haha) as the worker and Codex Desktop
 as the reviewer, but the queue itself is agent-agnostic.
 
+<p align="center">
+  <img src="docs/images/dashboard-overview.jpeg" alt="Dashboard overview" width="80%">
+</p>
+
 ## How it works
+
+<p align="center">
+  <img src="docs/images/handoff-flow.jpeg" alt="Handoff flow diagram" width="80%">
+</p>
 
 ```
 worker (cc-haha) ──claim/report──▶ SQLite queue ◀──review── planner (Codex)
@@ -24,13 +37,17 @@ worker (cc-haha) ──claim/report──▶ SQLite queue ◀──review── 
 4. `wait_for_review` / `wait_for_instruction` keep the worker available without
    model calls; the worker stops only on explicit outcomes or owner gates.
 
+<p align="center">
+  <img src="docs/images/review-loop.jpeg" alt="Coding agent and reviewer chat handoff" width="80%">
+</p>
+
 ## Install
 
 Requirements: Python 3.10+, Git, Node 18+ (only to rebuild the dashboard).
 
 ```powershell
-git clone <this repo>
-cd claudex-mcp
+git clone https://github.com/shaarur/Claudex-MCP.git
+cd Claudex-MCP
 python -m pip install -r requirements.txt
 python -m unittest -q test_v2 test_evidence_review test_images test_global_wait test_queue test_setup test_dashboard test_instruction_wait test_service test_notification_delivery
 npm install && npx vite build   # dashboard frontend
@@ -72,3 +89,7 @@ Endpoints: `/api/queue`, `/api/diff` (the reviewed diff) and `/api/image`
 
 `VERSION` holds the release version; a local pre-commit hook bumps the patch
 number on project commits (enable with `git config --local core.hooksPath .githooks`).
+
+## License
+
+[MIT](LICENSE)
