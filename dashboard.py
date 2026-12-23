@@ -26,6 +26,7 @@ import mimetypes
 import os
 import posixpath
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -142,6 +143,17 @@ def is_tailscale_address(addr: str) -> bool:
     return ip is not None and ip in TAILSCALE_NET
 
 
+def _tailscale_cli() -> str | None:
+    exe = shutil.which("tailscale")
+    if exe:
+        return exe
+    for candidate in (Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe",
+                      Path.home() / "AppData" / "Local" / "Tailscale" / "tailscale.exe"):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 _TAILSCALE_CACHE: dict[str, Any] = {"at": 0.0, "payload": {"available": False}}
 _TAILSCALE_TTL = 60.0
 
@@ -149,26 +161,28 @@ _TAILSCALE_TTL = 60.0
 def tailscale_dashboard_url(server_port: int) -> dict[str, Any]:
     """Detect the local Tailscale IP so the dashboard can build a phone QR.
 
-    shortcut: shells out to `tailscale status --json`; requires the Tailscale
-    CLI on PATH, upgrade to an official API client if detection gets flaky.
+    shortcut: shells out to `tailscale status --json`; upgrade to an official
+    API client if detection gets flaky.
     """
     now = time.monotonic()
     if now - _TAILSCALE_CACHE["at"] < _TAILSCALE_TTL:
         payload = dict(_TAILSCALE_CACHE["payload"])
     else:
         payload: dict[str, Any] = {"available": False}
-        try:
-            result = subprocess.run(
-                ["tailscale", "status", "--json"],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                check=True, timeout=5,
-            )
-            data = json.loads(result.stdout)
-            ip = (data.get("Self") or {}).get("TailscaleIPs", [None])[0]
-            if ip and is_tailscale_address(ip):
-                payload = {"available": True, "ip": ip}
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+        cli = _tailscale_cli()
+        if cli:
+            try:
+                result = subprocess.run(
+                    [cli, "status", "--json"],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                    check=True, timeout=5,
+                )
+                data = json.loads(result.stdout)
+                ip = (data.get("Self") or {}).get("TailscaleIPs", [None])[0]
+                if ip and is_tailscale_address(ip):
+                    payload = {"available": True, "ip": ip}
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
         _TAILSCALE_CACHE.update(at=now, payload=payload)
     if payload.get("available"):
         payload["url"] = f"http://{payload['ip']}:{server_port}/"
