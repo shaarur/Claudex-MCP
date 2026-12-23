@@ -94,6 +94,8 @@ export interface TaskRecord {
   diffSnippet: DiffLine[];
   verdicts: TaskVerdict[];
   audit: AuditEntry[];
+  hasReport?: boolean;
+  screenshotPaths?: string[];
 }
 
 export interface ActivityEvent {

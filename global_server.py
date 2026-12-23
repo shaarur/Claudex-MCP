@@ -61,11 +61,28 @@ def git(path, *args):
     return result.stdout
 
 
+def register_project(root, project_key):
+    """Record the repo path for the dashboard, which only sees hash-named folders."""
+    folder = STATE / project_key
+    target = folder / 'project.json'
+    if target.exists():
+        try:
+            if json.loads(target.read_text(encoding='utf-8')).get('root') == str(root):
+                return
+        except (OSError, ValueError):
+            pass
+    folder.mkdir(parents=True, exist_ok=True)
+    temp = target.with_suffix('.tmp')
+    temp.write_text(json.dumps({'root': str(root), 'registered_at': time.time()}), encoding='utf-8')
+    os.replace(temp, target)
+
+
 def queue_for(project_path, task_id):
     root = project_root(project_path)
     if not task_id or len(task_id) > 100:
         raise QueueError('Task ID must contain 1 to 100 characters')
     project_key = hashlib.sha256(str(root).casefold().encode()).hexdigest()
+    register_project(root, project_key)
     task_key = hashlib.sha256(task_id.encode()).hexdigest()
     db_path = STATE / project_key / (task_key + '.db')
     # Queue keeps no in-memory state (every operation opens its own connection), so sharing is safe.
@@ -574,27 +591,6 @@ def attach_review_evidence(project_path: str, task_id: str, expected_report_id: 
     result = q.attach_evidence(expected_report_id, update)
     delivery = schedule_notification(root, q, task_id, result['report_id'], evidence_only=True)
     return dict(result, chat_notification=delivery)
-
-
-def start_reviewer(root, task_id, report_id, state_dir):
-    # Exclusive marker prevents duplicate submissions from starting another model invocation.
-    marker = state_dir / (report_id + '.review-started')
-    try:
-        with marker.open('x', encoding='utf-8') as f:
-            f.write(str(time.time()))
-    except FileExistsError:
-        return
-    try:
-        subprocess.Popen([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('auto_review.py')),
-                          root, task_id, report_id], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS if os.name == 'nt' else 0,
-                         start_new_session=os.name != 'nt')
-    except OSError as exc:
-        marker.write_text('Launch failed: ' + str(exc), encoding='utf-8')
-        _, q = queue_for(root, task_id)
-        if q.status()['report_id'] == report_id:
-            q.block('Could not start Codex reviewer: ' + str(exc))
 
 
 @mcp.tool()

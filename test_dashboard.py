@@ -114,6 +114,59 @@ class DashboardTests(unittest.TestCase):
         for method in ('POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'):
             self.assertEqual(self.get(port, '/api/queue', method=method)[0], 405, method)
 
+    def register_repo(self):
+        import subprocess
+        root = Path(tempfile.mkdtemp()) / 'repo'
+        root.mkdir(parents=True)
+        subprocess.run(['git', '-C', str(root), 'init', '-q'], check=True)
+        subprocess.run(['git', '-C', str(root), '-c', 'user.name=t', '-c', 'user.email=t@t',
+                        '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'base'], check=True)
+        base = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        (root / 'artifacts').mkdir()
+        (root / 'artifacts' / 'screen.txt').write_bytes(b'\x89PNG\r\n\x1a\nhello')
+        subprocess.run(['git', '-C', str(root), 'add', 'artifacts/screen.txt'], check=True)
+        subprocess.run(['git', '-C', str(root), '-c', 'user.name=t', '-c', 'user.email=t@t',
+                        '-c', 'commit.gpgsign=false', 'commit', '-qm', 'report'], check=True)
+        head = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        import hashlib
+        (self.folder / 'project.json').write_text(json.dumps({'root': str(root)}), encoding='utf-8')
+        return base, head, hashlib.sha256(b'\x89PNG\r\n\x1a\nhello').hexdigest(), root
+
+    def report_with_diff(self, base, head, **extra):
+        w = self.q.claim('worker', 'w')
+        self.q.report(w['lease_token'], 'sub', dict({'passed': True, 'base': base, 'head': head}, **extra))
+
+    def test_diff_endpoint_serves_the_reviewed_diff(self):
+        base, head, _, root = self.register_repo()
+        self.report_with_diff(base, head)
+        port, _ = self.serve()
+        key = 'project-key'
+        status, body = self.get(port, f'/api/diff?project={key}&task=task-key')
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data['head'], head)
+        self.assertIn('screen.txt', data['diff'])
+
+    def test_image_endpoint_serves_committed_screenshots_only(self):
+        base, head, sha, root = self.register_repo()
+        self.report_with_diff(base, head, images=[{'path': 'artifacts/screen.txt', 'format': 'png',
+                                                   'sha256': sha, 'bytes': 15}])
+        port, _ = self.serve()
+        status, body = self.get(port, '/api/image?project=project-key&task=task-key&path=artifacts/screen.txt')
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b'\x89PNG\r\n\x1a\nhello')
+        # Not attached to the report: refused even though it is committed.
+        status, _ = self.get(port, '/api/image?project=project-key&task=task-key&path=../service.py')
+        self.assertEqual(status, 400)
+
+    def test_diff_endpoint_refuses_unregistered_project(self):
+        port, _ = self.serve()
+        status, body = self.get(port, '/api/diff?project=project-key&task=task-key')
+        self.assertEqual(status, 400)
+        self.assertIn('error', json.loads(body))
+
 
 if __name__ == '__main__':
     unittest.main()

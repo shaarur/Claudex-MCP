@@ -60,6 +60,8 @@ export interface QueueTaskPayload {
   verdicts?: QueueVerdictPayload[];
   audit?: Array<{ ts?: string; msg?: string }>;
   updatedAt?: string | null;
+  hasReport?: boolean | null;
+  screenshotPaths?: Array<string | null>;
 }
 
 export interface QueueEventPayload {
@@ -494,6 +496,10 @@ export function mapQueuePayload(
           ts: formatUtcDisplay(a.ts),
           msg: a.msg!.trim(),
         })),
+      hasReport: Boolean(t.hasReport),
+      screenshotPaths: (t.screenshotPaths ?? []).filter(
+        (p): p is string => typeof p === 'string' && p.trim().length > 0,
+      ),
     };
   });
 

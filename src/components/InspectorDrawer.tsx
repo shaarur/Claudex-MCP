@@ -1,8 +1,24 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, Circle, Copy, X, XCircle } from 'lucide-react';
 import { DELIVERY_META, type DiffLine, type TaskRecord } from '../data/dashboardData';
 import { formatLeaseTTL } from '../utils/dashboard';
 import { StatusText } from './StatusBadge';
+
+interface FullDiff {
+  base: string;
+  head: string;
+  diff: string;
+  truncated?: boolean;
+  error?: string;
+}
+
+function parseDiffLines(diff: string): DiffLine[] {
+  return diff.split('\n').map((text) => ({
+    type: text.startsWith('@@') || text.startsWith('diff ') || text.startsWith('index ') ? 'hdr'
+      : text.startsWith('+') ? 'add' : text.startsWith('-') ? 'del' : 'ctx',
+    text,
+  }));
+}
 
 interface InspectorDrawerProps {
   task: TaskRecord | null;
@@ -19,6 +35,8 @@ const DIFF_LINE_CLASSES: Record<DiffLine['type'], string> = {
 
 export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [fullDiff, setFullDiff] = useState<FullDiff | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
 
   useEffect(() => {
     if (task) {
@@ -26,6 +44,31 @@ export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps)
     }
   }, [task]);
 
+  // Fetch the reviewed diff when a drawer opens on a task with a committed report.
+  useEffect(() => {
+    setFullDiff(null);
+    if (!task || !task.hasReport) {
+      return;
+    }
+    let cancelled = false;
+    setDiffLoading(true);
+    fetch(`/api/diff?project=${encodeURIComponent(task.project)}&task=${encodeURIComponent(task.id)}`)
+      .then((res) => res.json())
+      .then((data: FullDiff) => {
+        if (!cancelled) setFullDiff(data);
+      })
+      .catch(() => {
+        if (!cancelled) setFullDiff(null);
+      })
+      .finally(() => {
+        if (!cancelled) setDiffLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [task]);
+
+  const fullDiffLines = fullDiff && !fullDiff.error ? parseDiffLines(fullDiff.diff) : [];
   const diffText = task ? task.diffSnippet.map((l) => l.text).join('\n') : '';
 
   return (
@@ -118,10 +161,10 @@ export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps)
                 <h3 className="text-[11px] font-bold uppercase tracking-[0.08em] text-muted">
                   Code Changes (+{task.add} / -{task.del} · {task.files} files)
                 </h3>
-                {task.diffSnippet.length > 0 && (
+                {fullDiffLines.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => onCopy(diffText, `Copied diff snippet for ${task.id}`)}
+                    onClick={() => onCopy(fullDiff!.diff, `Copied reviewed diff for ${task.id}`)}
                     className="inline-flex items-center gap-1 font-mono text-[11px] text-muted transition-colors hover:text-cyan cursor-pointer"
                   >
                     <Copy className="h-3 w-3" aria-hidden="true" />
@@ -129,11 +172,23 @@ export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps)
                   </button>
                 )}
               </div>
-              {task.diffSnippet.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-line-strong bg-white/[0.015] px-3 py-3 text-center text-xs text-muted">
-                  No diff snippet recorded.
+              {fullDiffLines.length > 0 ? (
+                <div className="overflow-x-auto rounded-xl border border-line bg-bg py-2.5 font-mono text-[11.5px] leading-relaxed">
+                  {fullDiffLines.map((line, i) => (
+                    <div
+                      key={i}
+                      className={`whitespace-pre px-3 ${DIFF_LINE_CLASSES[line.type]}`}
+                    >
+                      {line.text}
+                    </div>
+                  ))}
+                  {fullDiff?.truncated && (
+                    <div className="px-3 py-1.5 text-[11px] text-amber">
+                      Diff truncated at 60,000 characters; run git diff locally for the rest.
+                    </div>
+                  )}
                 </div>
-              ) : (
+              ) : task.diffSnippet.length > 0 ? (
                 <div className="overflow-x-auto rounded-xl border border-line bg-bg py-2.5 font-mono text-[11.5px] leading-relaxed">
                   {task.diffSnippet.map((line, i) => (
                     <div
@@ -144,8 +199,40 @@ export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps)
                     </div>
                   ))}
                 </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-line-strong bg-white/[0.015] px-3 py-3 text-center text-xs text-muted">
+                  {diffLoading ? 'Loading reviewed diff…' : 'No diff snippet recorded.'}
+                </div>
               )}
             </div>
+
+            {/* Report Screenshots */}
+            {(task.screenshotPaths ?? []).length > 0 && (
+              <div>
+                <h3 className="mb-2 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">
+                  Report Screenshots
+                </h3>
+                <div className="flex flex-col gap-2">
+                  {(task.screenshotPaths ?? []).map((path) => (
+                    <a
+                      key={path}
+                      href={`/api/image?project=${encodeURIComponent(task.project)}&task=${encodeURIComponent(task.id)}&path=${encodeURIComponent(path)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block overflow-hidden rounded-xl border border-line transition-colors hover:border-line-teal"
+                      title={`Open ${path}`}
+                    >
+                      <img
+                        src={`/api/image?project=${encodeURIComponent(task.project)}&task=${encodeURIComponent(task.id)}&path=${encodeURIComponent(path)}`}
+                        alt={`Report screenshot ${path}`}
+                        loading="lazy"
+                        className="max-h-72 w-full object-contain bg-bg"
+                      />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Review Verdict History */}
             <div>

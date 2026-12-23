@@ -27,13 +27,14 @@ import os
 import posixpath
 import re
 import sqlite3
+import subprocess
 import sys
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -765,6 +766,8 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
                                     if ev.get("message")
                                 ],
                                 "updatedAt": str(row_get(d, "updated_at", "updatedAt", "created_at", default="")) or None,
+                                "hasReport": bool(report.get("base") and report.get("head")),
+                                "screenshotPaths": [i.get("path") for i in report.get("images", []) if i.get("path")],
                             }
                         )
             except sqlite3.Error as exc:
@@ -801,6 +804,106 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
         "errors": errors,
         "message": None if projects else "No project queues found yet.",
     }
+
+
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_DIFF_CHARS = 60000
+
+
+def git_ro(repo: Path, *args) -> str:
+    """Read-only git inspection of a registered repo."""
+    result = subprocess.run(["git", "-C", str(repo), "-c", "core.fsmonitor=false", *args],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=30)
+    if result.returncode:
+        raise ValueError(result.stderr[:300])
+    return result.stdout
+
+
+def registered_root(projects_dir: Path, project_key: str) -> Path | None:
+    """The real repo path recorded by the MCP server, if this project folder has one."""
+    if not project_key or "/" in project_key or "\\" in project_key or ".." in project_key:
+        return None
+    folder = projects_dir / project_key
+    if folder.parent.resolve() != projects_dir.resolve():
+        return None
+    try:
+        root = json.loads((folder / "project.json").read_text(encoding="utf-8")).get("root")
+    except (OSError, ValueError):
+        return None
+    if not root or not Path(root).is_dir():
+        return None
+    return Path(root)
+
+
+def find_task_db(projects_dir: Path, project_key: str, task_id: str) -> Path | None:
+    import hashlib
+    folder = projects_dir / project_key
+    db = folder / (hashlib.sha256(task_id.encode()).hexdigest() + ".db")
+    # The queue names task DBs by hash; accept a literal name only for direct file layouts.
+    return db if db.is_file() else (folder / f"{task_id}.db" if folder.is_dir() else None)
+
+
+def task_diff(projects_dir: Path, project_key: str, task_id: str) -> dict:
+    """The committed diff a task was reviewed against, read from its registered repo."""
+    root = registered_root(projects_dir, project_key)
+    db = find_task_db(projects_dir, project_key, task_id) if root else None
+    if not root or not db:
+        return {"error": "Unknown project or task, or the MCP server has not registered this repo yet."}
+    try:
+        conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=5)
+        try:
+            row = conn.execute("SELECT data FROM phase WHERE id=1").fetchone()
+        finally:
+            conn.close()
+        phase = json.loads(row[0]) if row else {}
+        report = phase.get("report") or {}
+        base, head = report.get("base"), report.get("head")
+        if not base or not head:
+            return {"error": "No committed report diff for this task yet."}
+        diff = git_ro(root, "diff", "--no-ext-diff", "--no-textconv", base, head, "--")
+        return {"base": base, "head": head, "diff": diff[:MAX_DIFF_CHARS],
+                "truncated": len(diff) > MAX_DIFF_CHARS}
+    except (sqlite3.Error, ValueError, json.JSONDecodeError, OSError, subprocess.SubprocessError) as exc:
+        return {"error": str(exc)[:300]}
+
+
+def task_image(projects_dir: Path, project_key: str, task_id: str, name: str) -> tuple[dict, bytes | None]:
+    """A committed report screenshot, validated against the stored report and revision."""
+    root = registered_root(projects_dir, project_key)
+    db = find_task_db(projects_dir, project_key, task_id) if root else None
+    if not root or not db:
+        return {"error": "Unknown project or task, or the MCP server has not registered this repo yet."}, None
+    try:
+        conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=5)
+        try:
+            row = conn.execute("SELECT data FROM phase WHERE id=1").fetchone()
+        finally:
+            conn.close()
+        phase = json.loads(row[0]) if row else {}
+        expected = next((i for i in (phase.get("report") or {}).get("images", [])
+                         if i.get("path") == name), None)
+        if not expected:
+            return {"error": "Image is not attached to this report."}, None
+        clean = name.replace("\\", "/")
+        path = PurePosixPath(clean)
+        if path.is_absolute() or ".." in path.parts or ":" in clean or str(path) != clean:
+            return {"error": "Invalid image path."}, None
+        entry = git_ro(root, "ls-tree", "-z", phase["report"]["head"], "--", ":(literal)" + clean)
+        if not entry:
+            return {"error": "Image is not committed at the reviewed revision."}, None
+        meta, actual = entry.rstrip("\0").split("\t", 1)
+        mode, kind, oid = meta.split()
+        if actual != clean or mode not in ("100644", "100755") or kind != "blob":
+            return {"error": "Image must be a regular committed file."}, None
+        blob = subprocess.run(["git", "-C", str(root), "cat-file", "blob", oid],
+                              stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                              timeout=30).stdout
+        if len(blob) > MAX_IMAGE_BYTES or hashlib.sha256(blob).hexdigest() != expected["sha256"]:
+            return {"error": "Report image changed."}, None
+        return {"path": clean, "format": expected["format"], "bytes": len(blob)}, blob
+    except (sqlite3.Error, ValueError, json.JSONDecodeError, OSError, subprocess.SubprocessError) as exc:
+        return {"error": str(exc)[:300]}, None
 
 
 def make_handler(projects_dir: Path, dist_dir: Path):
@@ -898,6 +1001,31 @@ def make_handler(projects_dir: Path, dist_dir: Path):
             if clean_path == "/api/queue":
                 snapshot = collect_queue_snapshot(projects_dir)
                 self._send_json(HTTPStatus.OK, snapshot, head_only=head_only)
+                return
+
+            if clean_path == "/api/diff":
+                query = parse_qs(parsed.query or "")
+                payload = task_diff(projects_dir, query.get("project", [""])[0],
+                                    query.get("task", [""])[0])
+                self._send_json(HTTPStatus.OK if "error" not in payload else HTTPStatus.BAD_REQUEST,
+                                payload, head_only=head_only)
+                return
+
+            if clean_path == "/api/image":
+                query = parse_qs(parsed.query or "")
+                payload, data = task_image(projects_dir, query.get("project", [""])[0],
+                                           query.get("task", [""])[0], query.get("path", [""])[0])
+                if data is None:
+                    self._send_json(HTTPStatus.BAD_REQUEST, payload, head_only=head_only)
+                else:
+                    self.send_response(HTTPStatus.OK.value)
+                    self.send_header("Content-Type", "image/png" if payload["format"] == "png" else "image/jpeg")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self._send_security_headers()
+                    self.end_headers()
+                    if not head_only:
+                        self.wfile.write(data)
                 return
 
             if clean_path.startswith("/api/"):
