@@ -17,6 +17,8 @@ from queue_core import Queue, QueueError
 import service
 
 STATE = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / '.local' / 'share'))) / 'cc-handoff' / 'projects'
+_ROOT_CACHE: dict[str, Path] = {}
+_QUEUE_CACHE: dict[Path, Queue] = {}
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_REPORT_IMAGES = 20
 mcp = FastMCP('Claudex Mcp', log_level='ERROR', instructions=(
@@ -38,8 +40,15 @@ def project_root(project_path):
     if not path.is_absolute():
         raise QueueError('Provide an absolute project path')
     path = path.resolve(strict=True)
-    root = git(path, 'rev-parse', '--show-toplevel').strip()
-    return Path(root).resolve(strict=True)
+    # A git root does not move under a fixed path; the subprocess here costs ~20ms per tool call.
+    cached = _ROOT_CACHE.get(str(path))
+    if cached:
+        return cached
+    root = Path(git(path, 'rev-parse', '--show-toplevel').strip()).resolve(strict=True)
+    if len(_ROOT_CACHE) > 64:
+        _ROOT_CACHE.clear()
+    _ROOT_CACHE[str(path)] = root
+    return root
 
 
 def git(path, *args):
@@ -57,7 +66,13 @@ def queue_for(project_path, task_id):
         raise QueueError('Task ID must contain 1 to 100 characters')
     project_key = hashlib.sha256(str(root).casefold().encode()).hexdigest()
     task_key = hashlib.sha256(task_id.encode()).hexdigest()
-    return root, Queue(STATE / project_key / (task_key + '.db'))
+    db_path = STATE / project_key / (task_key + '.db')
+    # Queue keeps no in-memory state (every operation opens its own connection), so sharing is safe.
+    if db_path not in _QUEUE_CACHE:
+        if len(_QUEUE_CACHE) > 256:
+            _QUEUE_CACHE.clear()
+        _QUEUE_CACHE[db_path] = Queue(db_path)
+    return root, _QUEUE_CACHE[db_path]
 
 
 def project_state(root):

@@ -8,6 +8,17 @@ from queue_core import Queue, QueueError
 
 
 class V2Tests(unittest.TestCase):
+    def test_queue_and_root_cache_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            g.git(root, 'init', '-q')
+            with patch.object(g, 'STATE', Path(tmp) / 'state'):
+                first_root, first_q = g.queue_for(str(root), 'phase')
+                second_root, second_q = g.queue_for(str(root), 'phase')
+            self.assertEqual(first_root, second_root)
+            self.assertIs(first_q, second_q)
+
     def test_dashboard_opens_once_per_launch(self):
         cases = [({'verified': True, 'started': True, 'url': 'http://127.0.0.1:8766/'}, None, True),
                  ({'verified': True, 'started': False, 'url': 'http://127.0.0.1:8766/'}, None, False),
