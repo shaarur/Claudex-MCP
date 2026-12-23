@@ -323,11 +323,11 @@ export function Topbar({
 
           <div
             className="hidden lg:flex h-9 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 font-mono text-[11px] font-medium text-ink-soft tabular-nums whitespace-nowrap shrink-0"
-            title="System version v2.4.0"
-            aria-label="System version v2.4.0"
+            title={`System version v${__APP_VERSION__}`}
+            aria-label={`System version v${__APP_VERSION__}`}
           >
             <Tag className="h-3.5 w-3.5 text-mint/85" aria-hidden="true" />
-            <span>v2.4.0</span>
+            <span>v{__APP_VERSION__}</span>
           </div>
         </div>
       </div>

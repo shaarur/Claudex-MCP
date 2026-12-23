@@ -1,9 +1,14 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import { configDefaults, defineConfig } from 'vitest/config';
 
+// Keep the dashboard badge in sync with the repo's VERSION file.
+const APP_VERSION = fs.readFileSync('VERSION', 'utf8').trim();
+
 export default defineConfig({
+  define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
   base: '/',
   plugins: [react(), tailwindcss()],
   // Imported design copies under trials/ are not part of this project.
