@@ -89,6 +89,26 @@ usual. Built-in chat notification and auto-binding target Codex Desktop via
 the `codex` CLI; with other reviewers, poll the queue manually
 (`get_task_status` / `get_git_diff` → `submit_review`).
 
+Coding agents that work as the worker (requirement: a stdio MCP client plus
+terminal and file-edit tools — no special integration needed):
+
+| Agent | Type | MCP |
+|---|---|---|
+| Claude Code (cc-haha) | CLI | the reference pairing |
+| Cline | VS Code / JetBrains / CLI | yes (stdio) |
+| Roo Code | VS Code (Cline fork) | yes (stdio) |
+| OpenCode | CLI | yes (stdio) |
+| Cursor | IDE | yes |
+| Windsurf (Cascade) | IDE | yes (stdio) |
+| OpenHands | coding agent | yes |
+| Warp | CLI | yes |
+| GitHub Copilot agent | coding agent | yes |
+
+Any other MCP-compatible agent works the same way: point it at
+`global_server.py` (stdio), then follow the worker loop in `CHAT-HANDOFF.md`
+(claim → edit → commit → `submit_report` → `wait_for_review`). Agents that
+stray from that loop get FAIL verdicts and rework, like any worker.
+
 ## Security model
 
 - The server never edits project files; the worker does, through its own tools.
