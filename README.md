@@ -71,6 +71,15 @@ Loopback-only, GET/HEAD only, SQLite opened `mode=ro`, lease tokens redacted.
 Endpoints: `/api/queue`, `/api/diff` (the reviewed diff) and `/api/image`
 (committed report screenshots only, sha256-checked against the stored report).
 
+## Monitor from your phone (Tailscale)
+
+The dashboard stays loopback-only, but if you run
+[Tailscale](https://tailscale.com/download) on this PC and your phone (same
+account), click the phone icon in the dashboard Topbar: it detects your
+Tailscale IP and shows a QR code that opens `http://<tailscale-ip>:8766` on
+your phone. Connections from the tailnet (100.64/10) are accepted; everything
+outside loopback is still refused.
+
 ## Security model
 
 - The server never edits project files; the worker does, through its own tools.

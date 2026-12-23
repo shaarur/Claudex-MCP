@@ -29,6 +29,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -112,17 +113,66 @@ def default_projects_dir() -> Path:
 
 def is_loopback_address(addr: str) -> bool:
     raw = (addr or "").strip()
+    if raw.lower() == "localhost":
+        return True
+    ip = _normalized_ip(raw)
+    return ip is not None and ip.is_loopback
+
+
+TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _normalized_ip(addr: str):
+    raw = (addr or "").strip()
     if raw.startswith("[") and raw.endswith("]"):
         raw = raw[1:-1]
     if raw.lower() == "localhost":
-        return True
+        return None
     try:
         ip = ipaddress.ip_address(raw)
     except ValueError:
-        return False
+        return None
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    return ip.is_loopback
+    return ip
+
+
+def is_tailscale_address(addr: str) -> bool:
+    ip = _normalized_ip(addr)
+    return ip is not None and ip in TAILSCALE_NET
+
+
+_TAILSCALE_CACHE: dict[str, Any] = {"at": 0.0, "payload": {"available": False}}
+_TAILSCALE_TTL = 60.0
+
+
+def tailscale_dashboard_url(server_port: int) -> dict[str, Any]:
+    """Detect the local Tailscale IP so the dashboard can build a phone QR.
+
+    shortcut: shells out to `tailscale status --json`; requires the Tailscale
+    CLI on PATH, upgrade to an official API client if detection gets flaky.
+    """
+    now = time.monotonic()
+    if now - _TAILSCALE_CACHE["at"] < _TAILSCALE_TTL:
+        payload = dict(_TAILSCALE_CACHE["payload"])
+    else:
+        payload: dict[str, Any] = {"available": False}
+        try:
+            result = subprocess.run(
+                ["tailscale", "status", "--json"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                check=True, timeout=5,
+            )
+            data = json.loads(result.stdout)
+            ip = (data.get("Self") or {}).get("TailscaleIPs", [None])[0]
+            if ip and is_tailscale_address(ip):
+                payload = {"available": True, "ip": ip}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        _TAILSCALE_CACHE.update(at=now, payload=payload)
+    if payload.get("available"):
+        payload["url"] = f"http://{payload['ip']}:{server_port}/"
+    return payload
 
 
 def is_allowed_host_header(host_header: str | None, server_port: int) -> bool:
@@ -154,7 +204,7 @@ def is_allowed_host_header(host_header: str | None, server_port: int) -> bool:
         hostname = value.lower()
         port = None
 
-    if hostname not in LOOPBACK_HOSTS:
+    if hostname not in LOOPBACK_HOSTS and not is_tailscale_address(hostname):
         return False
     if port is not None and port != server_port:
         return False
@@ -940,7 +990,7 @@ def make_handler(projects_dir: Path, dist_dir: Path):
 
         def _check_access(self, head_only: bool) -> bool:
             client_ip = self.client_address[0] if self.client_address else ""
-            if not is_loopback_address(client_ip):
+            if not is_loopback_address(client_ip) and not is_tailscale_address(client_ip):
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
                     {"error": "Loopback connections only"},
@@ -1026,6 +1076,11 @@ def make_handler(projects_dir: Path, dist_dir: Path):
                     self.end_headers()
                     if not head_only:
                         self.wfile.write(data)
+                return
+
+            if clean_path == "/api/tailscale":
+                self._send_json(HTTPStatus.OK, tailscale_dashboard_url(self.server.server_address[1]),
+                                head_only=head_only)
                 return
 
             if clean_path.startswith("/api/"):

@@ -31,6 +31,7 @@ import { ProjectsGrid } from './components/ProjectsGrid';
 import { InspectorDrawer } from './components/InspectorDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { HelpModal } from './components/HelpModal';
+import { PhoneAccessModal } from './components/PhoneAccessModal';
 import { ToastStack, type ToastMessage } from './components/ToastStack';
 
 const REFRESH_INTERVAL = 15;
@@ -61,6 +62,7 @@ export default function App() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastCounter = useRef(0);
   const fetchInFlight = useRef(false);
@@ -199,7 +201,7 @@ export default function App() {
     }
   }, [projects, scope]);
 
-  const hasOverlay = selectedTaskId !== null || paletteOpen || helpOpen;
+  const hasOverlay = selectedTaskId !== null || paletteOpen || helpOpen || phoneOpen;
   const autoRefreshPaused = paused || hasOverlay || isInteracting || healthSearch.trim().length > 0;
 
   // 1-second timer computing real lease TTLs from lease_until and auto-refresh countdown
@@ -239,6 +241,7 @@ export default function App() {
         setSelectedTaskId(null);
         setPaletteOpen(false);
         setHelpOpen(false);
+        setPhoneOpen(false);
       } else if (e.key === '/' && !isInput) {
         e.preventDefault();
         setSelectedTaskId(null);
@@ -382,6 +385,12 @@ export default function App() {
           setPaletteOpen(true);
         }}
         onJumpToApprovals={() => jumpToSection('approvals')}
+        onOpenPhone={() => {
+          setSelectedTaskId(null);
+          setPaletteOpen(false);
+          setHelpOpen(false);
+          setPhoneOpen(true);
+        }}
       />
 
       <div className="grid grid-cols-1 md:grid-cols-[64px_minmax(0,1fr)] min-h-[calc(100vh-4rem)]">
@@ -558,6 +567,7 @@ export default function App() {
       />
 
       <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+      <PhoneAccessModal open={phoneOpen} onClose={() => setPhoneOpen(false)} />
 
       <ToastStack toasts={toasts} />
     </div>

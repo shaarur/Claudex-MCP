@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Bell, Check, ChevronDown, FolderGit2, Pause, Play, RefreshCw, Search, Tag } from 'lucide-react';
+import { Bell, Check, ChevronDown, FolderGit2, Pause, Play, RefreshCw, Search, Smartphone, Tag } from 'lucide-react';
 import type { ProjectRecord } from '../data/dashboardData';
 
 interface TopbarProps {
@@ -15,6 +15,7 @@ interface TopbarProps {
   pendingOwnerCount: number;
   onOpenPalette: () => void;
   onJumpToApprovals: () => void;
+  onOpenPhone: () => void;
 }
 
 export function Topbar({
@@ -304,6 +305,16 @@ export function Topbar({
             className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-surface text-ink transition-colors hover:border-line-teal hover:text-mint hover:bg-surface-elevated shrink-0 cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${spinning ? 'animate-spin-once' : ''}`} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenPhone}
+            aria-label="Open phone access QR"
+            title="Monitor from your phone (Tailscale)"
+            className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-surface text-ink transition-colors hover:border-line-teal hover:text-mint hover:bg-surface-elevated shrink-0 cursor-pointer"
+          >
+            <Smartphone className="h-4 w-4" aria-hidden="true" />
           </button>
 
           <button

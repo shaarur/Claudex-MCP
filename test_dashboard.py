@@ -109,6 +109,40 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.get(port, '/api/queue', host='evil.example')[0], 403)
         self.assertEqual(self.get(port, '/api/other')[0], 404)
 
+    def test_tailscale_address_classification(self):
+        self.assertTrue(dashboard.is_tailscale_address('100.100.100.100'))
+        self.assertTrue(dashboard.is_tailscale_address('100.64.1.2'))
+        self.assertFalse(dashboard.is_tailscale_address('192.168.1.1'))
+        self.assertFalse(dashboard.is_tailscale_address('127.0.0.1'))
+        self.assertFalse(dashboard.is_tailscale_address('8.8.8.8'))
+        self.assertFalse(dashboard.is_tailscale_address('localhost'))
+
+    def test_tailscale_host_header_is_accepted(self):
+        port, _ = self.serve()
+        self.assertEqual(self.get(port, '/api/queue', host=f'100.100.100.100:{port}')[0], 200)
+        self.assertEqual(self.get(port, '/api/queue', host=f'192.168.1.5:{port}')[0], 403)
+
+    def test_tailscale_endpoint_reports_availability(self):
+        dashboard._TAILSCALE_CACHE.update(at=0.0, payload={'available': False})
+        original = dashboard.subprocess.run
+        self.addCleanup(setattr, dashboard.subprocess, 'run', original)
+
+        def fake_run(cmd, **kwargs):
+            import types
+            return types.SimpleNamespace(stdout=json.dumps({'Self': {'TailscaleIPs': ['100.100.100.100']}}))
+
+        dashboard.subprocess.run = fake_run
+        port, _ = self.serve()
+        status, body = self.get(port, '/api/tailscale')
+        self.assertEqual((status, json.loads(body)),
+                         (200, {'available': True, 'ip': '100.100.100.100', 'url': f'http://100.100.100.100:{port}/'}))
+
+        # unavailable: tailscale binary missing or no IP
+        dashboard._TAILSCALE_CACHE.update(at=0.0, payload={'available': False})
+        dashboard.subprocess.run = lambda cmd, **kwargs: (_ for _ in ()).throw(FileNotFoundError())
+        status, body = self.get(port, '/api/tailscale')
+        self.assertEqual((status, json.loads(body)), (200, {'available': False}))
+
     def test_write_methods_are_rejected(self):
         port, _ = self.serve()
         for method in ('POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'):
