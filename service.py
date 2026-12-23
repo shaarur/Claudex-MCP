@@ -294,11 +294,28 @@ def supervisor(port=PORT, exit_with=None):
     return 0
 
 
+def backup_queue(source=None, dest=None):
+    """Zip the queue state (plans, bindings, task history) so it survives a bad disk."""
+    import zipfile
+    source = Path(source or DIR.parent / 'projects')
+    if not source.is_dir():
+        return {'backed_up': False, 'reason': f'Queue directory not found: {source}'}
+    dest = Path(dest or source.parent / 'backups')
+    dest.mkdir(parents=True, exist_ok=True)
+    target = dest / ('cc-handoff-' + time.strftime('%Y%m%d-%H%M%S') + '.zip')
+    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for path in source.rglob('*'):
+            if path.is_file() and not path.name.endswith(('-wal', '-shm', '.lock', '.tmp')):
+                archive.write(path, path.relative_to(source))
+    return {'backed_up': True, 'path': str(target), 'files': len(target and zipfile.ZipFile(target).namelist())}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Managed lifecycle for the read-only dashboard.')
-    parser.add_argument('command', choices=['start', 'status', 'stop', 'run'])
+    parser.add_argument('command', choices=['start', 'status', 'stop', 'run', 'backup'])
     parser.add_argument('--port', type=int, default=PORT)
     parser.add_argument('--exit-with', type=int, default=None, help='exit when this process ends')
+    parser.add_argument('--dest', default=None, help='backup output directory')
     args = parser.parse_args(argv)
     if args.command == 'start':
         result = start(args.port, args.exit_with)
@@ -311,6 +328,8 @@ def main(argv=None):
                   'port_in_use_by_other': (not running) and port_in_use(args.port)}
     elif args.command == 'stop':
         result = stop(args.port)
+    elif args.command == 'backup':
+        result = backup_queue(dest=args.dest)
     else:
         return supervisor(args.port, args.exit_with)
     print(json.dumps(result))
