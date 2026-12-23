@@ -9,9 +9,8 @@ scope and sensitive actions. Keep the project global across Git projects.
 
 ## Source and installation
 
-The installed server is `global_server.py` in this directory:
-
-`C:\Users\shahr\Documents\Codex\2026-12-21\ok\outputs\handoff-trial`
+The installed server is `global_server.py` in this repository (clone it
+anywhere; queue data stays under `%LOCALAPPDATA%\cc-handoff\projects`).
 
 The desktop MCP entries are named `claudex-mcp` in
 `~/.claude.json` and `~/.codex/config.toml`. Both point at the same
@@ -28,13 +27,14 @@ private data before staging.
 
 | File | Responsibility |
 |---|---|
-| `global_server.py` | FastMCP STDIO tools, Git snapshots, plan binding, evidence validation and Codex notifications |
-| `queue_core.py` | SQLite state machine, leases, idempotency, retry limits, notification outbox and owner gates |
+| `global_server.py` | FastMCP STDIO tools, Git snapshots, plan binding, evidence validation, Codex notifications, dashboard registration |
+| `queue_core.py` | SQLite state machine, leases, idempotency, notification outbox, instruction wait and owner gates |
+| `service.py` | Managed dashboard lifecycle (single instance, crash recovery, explicit stop) and queue backup |
+| `dashboard.py` | Read-only HTTP server: the built React dashboard, `/api/queue`, `/api/diff`, `/api/image` |
+| `src/`, `dist/` | The React dashboard source and its committed build |
 | `test_*.py` | Offline unit and real STDIO protocol tests |
 | `CHAT-HANDOFF.md` | Current setup, review, image and recovery workflow |
 | `GLOBAL.md` | Installation and naming summary |
-| `install_global.py`, `rename_mcp.py` | Configuration helpers with backups |
-| `server.py`, `trial*.py`, `auto_review.py`, `run_html_demo.py` | Earlier trial tooling. The installed global server is the current entry point |
 
 The queue is under `%LOCALAPPDATA%\cc-handoff\projects`, partitioned by
 Git root and task ID. Preserve this directory. It contains project plans,
@@ -84,12 +84,13 @@ The old `cc-handoff` directory name remains for compatibility.
 From this directory run:
 
 ```powershell
-python -m unittest -q test_v2 test_evidence_review test_images test_global_wait test_queue test_setup test_mcp test_runner test_trial test_dashboard test_instruction_wait
+python -m unittest -q test_v2 test_evidence_review test_images test_global_wait test_queue test_setup test_dashboard test_instruction_wait test_service test_notification_delivery
 ```
 
-The latest run passed 49 tests, including STDIO image transfer, STDIO
-instruction waiting (timeout, resume, STOP) and simulated notification and
-recovery cases. Tests use temporary repositories and mocked notifications.
+The latest run passed 55 tests, including STDIO image transfer, STDIO
+instruction waiting (timeout, resume, STOP), dashboard endpoints, service
+lifecycle and simulated notification and recovery cases. Tests use temporary
+repositories and mocked notifications.
 Desktop delivery after a restart has not been proven end to end.
 Python may emit a Pydantic lifespan warning during tests.
 

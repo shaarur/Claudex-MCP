@@ -1,66 +1,74 @@
-# Percubaan cc-haha ↔ Codex
+# Claudex Mcp
 
-Matlamat: cc-haha buat coding menggunakan tetapan provider sedia ada; Codex membaca perubahan sebenar dan memberi arahan pembaikan melalui MCP. Pengguna tidak perlu copy-paste hasil antara kedua-duanya.
+A local MCP server that connects a coding agent (the worker) with a review
+agent (the planner/reviewer) through a durable local queue, so neither has to
+relay reports to you by hand. Ships with a read-only localhost dashboard.
 
-Folder ini ialah prototaip untuk projek contoh sahaja. Ia tidak disambungkan kepada mekochat 1.7.0.
+Built for the pairing of Claude Code (cc-haha) as the worker and Codex Desktop
+as the reviewer, but the queue itself is agent-agnostic.
 
-## Keputusan pengesahan
+## How it works
 
-- 23 ujian automatik lulus, termasuk MCP STDIO sebenar, queue restart, claim serentak, stale lease, retry cap, snapshot berubah dan pemisahan tools worker/reviewer.
-- [Percubaan AI sebenar: cc-haha coding → Codex review → PASS](trials/20261222-005943-live-58090c/RESULT.md).
-- [Ujian pembaikan AI sebenar: Codex FAIL → cc-haha baiki → Codex PASS](trials/20261222-010121-live-repair-e78d6d/RESULT.md). Fail awal sengaja disediakan tanpa docstring sebagai fixture ujian; keputusan review dan pembaikan seterusnya dibuat oleh agent sebenar.
-- Ujian offline turut membuktikan scan gagal → pembaikan → review FAIL → pembaikan → PASS.
-- Percubaan AI pertama mendedahkan keperluan permission tool MCP dalam sesi non-interactive; tetapan invocation telah dibetulkan dan percubaan berikutnya lulus.
-
-## Cara guna
-
-- Buka `Jalankan Percubaan.cmd` untuk satu percubaan AI sebenar. Pastikan cc-haha sedang berjalan dan provider sedia ada berfungsi. Codex CLI menggunakan login ChatGPT sedia ada.
-- Buka `Uji Tanpa AI.cmd` untuk ujian dan simulasi tanpa panggilan model.
-- Setiap percubaan mencipta folder baharu di `trials/`. Baca `RESULT.md` dalam folder itu untuk keputusan dan sejarah ringkas. `result.json` menyimpan evidence review dan commit.
-
-Percubaan AI menggunakan kuota/kos provider cc-haha dan akaun Codex. Semakan queue dan simulasi tidak memanggil model. Tiada model tertentu dipaksa oleh runner; pemilihan mengikuti runtime masing-masing. Kos tepat bergantung pada provider dan akaun, bukan dianggarkan oleh prototaip ini.
-
-## Apa yang sudah dibina
-
-1. cc-haha mengambil satu tugas dari MCP, mengubah `greeting.py`, kemudian menyerahkan hasil.
-2. Server membuat checkpoint Git dan menjalankan lima semakan tingkah laku serta pemeriksaan sintaks terhad. Agent tidak boleh mereka keputusan scan.
-3. Jika scan lulus, controller memanggil Codex. Codex membaca fail pada commit sebenar, diff dan kriteria penerimaan.
-4. Codex menghantar PASS atau arahan pembaikan. FAIL kembali kepada cc-haha secara automatik. Had: dua pembaikan selepas cubaan asal.
-5. Queue menyimpan status, versi report, lease dan sejarah. Tugas yang sudah selesai tidak memanggil model lagi.
-
-SQLite WAL digunakan untuk state. MCP menggunakan STDIO, tanpa port rangkaian. Worker dan reviewer mendapat set tools yang berbeza. Codex tiada tool MCP untuk mengubah kod. Kebenaran tool reviewer hanya diberikan pada invocation percubaan; tetapan global aplikasi tidak diubah.
-
-## Batas percubaan
-
-- Projek contoh hanya satu fungsi greeting. Penulisan hanya kepada `greeting.py` melalui MCP. Ini sengaja kecil supaya sambungan boleh dibuktikan dahulu.
-- Adapter scan menggunakan subset Python yang terhad, bukan pelaksana ujian generik untuk projek sebenar.
-- Satu tugas berjalan pada satu masa. Sokongan 2–3 kerja perlu queue/worktree berasingan sebelum penggunaan sebenar; jangan jalankan dua writer pada folder sama.
-- Integrasi menggunakan CLI yang dibekalkan cc-haha dan Codex CLI. Ia tidak menaip ke chat GUI atau mengawal sesi desktop sedia ada. cc-haha perlu kekal terbuka jika CLI menggunakan proxy lokal aplikasi.
-- Belum memasang jadual 15 minit, toast Windows atau sambungan global MCP. `tick` disediakan sebagai entry point untuk scheduler kemudian.
-- Lease 5 minit diperbaharui controller setiap 20 saat; satu invocation dihadkan kira-kira 4 minit. Reviewer yang crash boleh diambil semula secara terhad. Writer yang hilang lease berhenti pada NEEDS_HUMAN supaya writer kedua tidak dimulakan secara senyap.
-- Laluan kelulusan manusia ada pada queue dan diuji, tetapi projek greeting ini tiada protected paths. Mapping protected paths, skop mekochat, checks sebenar dan recovery manusia untuk projek tersebut masih perlu disediakan.
-- Local tools bukan sandbox terhadap pengguna/proses yang sengaja mengubah database atau fail secara langsung. Jangan anggap ini pengasingan keselamatan untuk kod tidak dipercayai.
-- Log runtime disimpan setempat untuk diagnosis. Jangan berkongsi log mentah tanpa semakan; gunakan `RESULT.md` atau `result.json`.
-
-## Arahan terminal
-
-Jalankan dari folder ini:
-
-```powershell
-python -m unittest -v
-python trial.py demo
-python trial.py live
-python trial.py status --trial "C:\path\to\trial"
-python trial.py tick --trial "C:\path\to\trial"
+```
+worker (cc-haha) ──claim/report──▶ SQLite queue ◀──review── planner (Codex)
+                                        │
+                                        ▼
+                          read-only dashboard (127.0.0.1:8766)
 ```
 
-`tick` hanya membuat satu handoff yang diperlukan. Ia keluar tanpa panggilan model jika tiada tugas yang sedia. Status NEEDS_HUMAN tidak diulang secara automatik. Untuk percubaan baharu selepas pembetulan setup, jalankan `live` tanpa `--trial`; folder lama dikekalkan.
+1. The planner creates a task with frozen acceptance criteria and a plan snapshot.
+2. The worker claims a lease, edits code with its normal tools, commits, and
+   submits a report against a Git head (optionally with committed screenshots).
+3. The server notifies the bound reviewer chat; the reviewer reads the real
+   committed diff and returns PASS with evidence, or FAIL with a scoped repair.
+4. `wait_for_review` / `wait_for_instruction` keep the worker available without
+   model calls; the worker stops only on explicit outcomes or owner gates.
 
-Python 3.13, Git dan `mcp==1.29.0` telah tersedia pada komputer semasa. `requirements.txt` merekod versi SDK yang diuji. Launcher mencari pemasangan cc-haha standard Windows dan `codex` pada PATH.
+## Install
 
-## Rujukan
+Requirements: Python 3.10+, Git, Node 18+ (only to rebuild the dashboard).
 
-- [Tetapan MCP dan terminal cc-haha](https://cchaha.ai/en/desktop/settings/)
-- [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode)
-- [Konfigurasi MCP Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
-- [MCP Python SDK v1.29.0](https://github.com/modelcontextprotocol/python-sdk/tree/v1.29.0)
+```powershell
+git clone <this repo>
+cd claudex-mcp
+python -m pip install -r requirements.txt
+python -m unittest -q test_v2 test_evidence_review test_images test_global_wait test_queue test_setup test_dashboard test_instruction_wait test_service test_notification_delivery
+npm install && npx vite build   # dashboard frontend
+```
+
+Register the server in your MCP client (both desktop apps) with
+`claudex-mcp` → `global_server.py` (stdio). For a new project: open the Git
+root, bind the planner chat with `auto_bind_codex_chat` (or `bind_codex_thread`),
+then `create_task` and `claim_task` as worker.
+
+## Dashboard
+
+```powershell
+python service.py start     # managed on 127.0.0.1:8766, opens the browser once
+python service.py status
+python service.py backup    # zip the queue state
+python service.py stop      # explicit stop is the only way it goes down
+```
+
+Loopback-only, GET/HEAD only, SQLite opened `mode=ro`, lease tokens redacted.
+Endpoints: `/api/queue`, `/api/diff` (the reviewed diff) and `/api/image`
+(committed report screenshots only, sha256-checked against the stored report).
+
+## Security model
+
+- The server never edits project files; the worker does, through its own tools.
+- Writes are confined to the queue under `%LOCALAPPDATA%\cc-handoff\projects`.
+- Git writes: only an empty baseline commit in `prepare_project` (explicit opt-in).
+- Reviewers see the committed diff and sha256-verified screenshots; nothing else.
+- Notifications go to the bound Codex thread via the `codex` CLI; ambiguous
+  bindings are refused, never guessed.
+
+## Docs
+
+- `CLAUDEX-HANDOVER.md` — architecture, code map, validation, operating boundaries.
+- `CHAT-HANDOFF.md` — the operational workflow (worker prompt, recovery, evidence).
+
+## Version
+
+`VERSION` holds the release version; a local pre-commit hook bumps the patch
+number on project commits (enable with `git config --local core.hooksPath .githooks`).
