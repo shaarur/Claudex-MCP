@@ -37,7 +37,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-DEFAULT_HOST = "127.0.0.1"
+DEFAULT_HOST = "0.0.0.0"  # wildcard bind; _check_access still gates clients to loopback + tailnet
 DEFAULT_PORT = 8765
 MAX_JSON_BYTES = 1024 * 1024  # 1 MiB safety limit per metadata JSON file
 
@@ -1161,7 +1161,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--host",
         default=DEFAULT_HOST,
-        help="Loopback bind host (127.0.0.1 or ::1 only).",
+        help="Bind host: 0.0.0.0 wildcard (default; access still gated), 127.0.0.1 or ::1.",
     )
     parser.add_argument(
         "--port",
@@ -1184,9 +1184,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if not is_loopback_address(args.host):
+    if not (is_loopback_address(args.host) or args.host in ("0.0.0.0", "::")):
         print(
-            f"Refusing to bind non-loopback host '{args.host}'. Use 127.0.0.1 or ::1.",
+            f"Refusing to bind host '{args.host}'. Use 127.0.0.1, ::1 or 0.0.0.0 "
+            "(client access is still limited to loopback + tailnet).",
             file=sys.stderr,
         )
         return 2
