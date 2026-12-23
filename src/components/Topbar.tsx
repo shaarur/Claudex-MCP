@@ -303,7 +303,7 @@ export function Topbar({
             onClick={onRefreshNow}
             aria-label="Refresh snapshot now"
             title="Refresh snapshot now"
-            className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-surface text-ink transition-colors hover:border-line-teal hover:text-mint hover:bg-surface-elevated shrink-0 cursor-pointer"
+            className="hidden sm:grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-surface text-ink transition-colors hover:border-line-teal hover:text-mint hover:bg-surface-elevated shrink-0 cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${spinning ? 'animate-spin-once' : ''}`} aria-hidden="true" />
           </button>

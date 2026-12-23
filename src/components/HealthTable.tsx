@@ -148,7 +148,7 @@ export function HealthTable({
 
       {/* Table */}
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-[12.5px]">
+        <table className="w-full min-w-[640px] border-collapse text-[12.5px]">
           <thead>
             <tr className="border-b border-line">
               {COLUMNS.map((col) => {
