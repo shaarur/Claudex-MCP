@@ -31,6 +31,7 @@ export function Topbar({
   pendingOwnerCount,
   onOpenPalette,
   onJumpToApprovals,
+  onOpenPhone,
 }: TopbarProps) {
   const progress = Math.max(0, Math.min(1, refreshRemaining / Math.max(1, refreshInterval)));
   const [menuOpen, setMenuOpen] = useState(false);
