@@ -8,6 +8,19 @@ from queue_core import Queue, QueueError
 
 
 class V2Tests(unittest.TestCase):
+    def test_dashboard_opens_once_per_launch(self):
+        cases = [({'verified': True, 'started': True, 'url': 'http://127.0.0.1:8766/'}, None, True),
+                 ({'verified': True, 'started': False, 'url': 'http://127.0.0.1:8766/'}, None, False),
+                 ({'verified': False, 'started': True, 'url': 'http://127.0.0.1:8766/'}, None, False),
+                 ({'verified': True, 'started': True, 'url': 'http://127.0.0.1:8766/'}, 'off', False)]
+        for result, flag, expected in cases:
+            with self.subTest(result=result, flag=flag), \
+                    patch.object(g.service, 'start', return_value=result), \
+                    patch.object(g.webbrowser, 'open') as opened, \
+                    patch.dict(g.os.environ, {'CLAUDEX_DASHBOARD_OPEN': flag} if flag else {}):
+                g.start_dashboard()
+                self.assertEqual(opened.called, expected)
+
     def test_notification_ack_retry_and_unknown(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = [100.0]

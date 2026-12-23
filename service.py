@@ -41,10 +41,14 @@ def url(port=PORT):
 
 
 def probe(port=PORT, timeout=2):
-    """Real service status: does this dashboard answer on loopback?"""
+    """Real service status: does this dashboard's API answer on loopback?
+
+    The API check identifies the dashboard even when dist/ is not built yet,
+    so another program that happens to serve HTML on the port is not trusted.
+    """
     try:
-        with urllib.request.urlopen(url(port), timeout=timeout) as response:
-            return response.status == 200 and b'Claudex' in response.read(8192)
+        with urllib.request.urlopen(url(port) + 'api/queue', timeout=timeout) as response:
+            return response.status == 200 and 'generatedAt' in json.loads(response.read())
     except (OSError, ValueError):
         return False
 
@@ -156,8 +160,14 @@ def live_clients():
 
 
 def owner_gone(follow):
-    """The supervisor exits only when its owner ended AND no other MCP client still uses it."""
-    return bool(follow) and not pid_alive(follow) and live_clients() == 0
+    """Only an explicit stop ends the dashboard.
+
+    It used to also end when the MCP client that started it exited, which made the
+    dashboard disappear whenever a coding session ended. Now a dead owner is simply
+    forgotten: the supervisor keeps serving (and recovering the child) until
+    service.py stop or dashboard_stop is called.
+    """
+    return False
 
 
 # --- lifecycle ---------------------------------------------------------------
@@ -217,11 +227,8 @@ def stop(port=PORT):
 
 
 def shutdown(port=PORT, pid=None):
-    """Called when one MCP client exits: stop only if no other live MCP client remains."""
-    remaining = unregister_client(pid)
-    if remaining:
-        return {'stopped': False, 'remaining_clients': remaining}
-    return dict(stop(port), remaining_clients=0)
+    """Called when one MCP client exits. Only an explicit stop ends the dashboard."""
+    return {'stopped': False, 'remaining_clients': unregister_client(pid)}
 
 
 def _install_stop_signals(event):
@@ -271,7 +278,8 @@ def supervisor(port=PORT, exit_with=None):
                 with open(LOG, 'ab') as log:
                     child = subprocess.Popen([sys.executable, '-X', 'utf8', str(HERE / 'dashboard.py'),
                                               '--port', str(port)], stdin=subprocess.DEVNULL,
-                                             stdout=log, stderr=log, cwd=str(HERE))
+                                             stdout=log, stderr=log, cwd=str(HERE),
+                                             creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
                 write_status(child_pid=child.pid, crashes=restarts, last_start_at=time.time())
             event.wait(1)
     finally:

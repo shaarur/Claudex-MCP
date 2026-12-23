@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import uuid
+import webbrowser
 from pathlib import Path, PurePosixPath
 from mcp.server.fastmcp import FastMCP, Image
 from queue_core import Queue, QueueError
@@ -660,7 +661,11 @@ def submit_review(project_path: str, task_id: str, lease_token: str, report_id: 
 
 def start_dashboard():
     try:
-        return service.start(exit_with=os.getpid())
+        result = service.start(exit_with=os.getpid())
+        # Open the dashboard once per launch, not again for every additional MCP client.
+        if result.get('verified') and result.get('started') and os.environ.get('CLAUDEX_DASHBOARD_OPEN') != 'off':
+            webbrowser.open(result['url'])
+        return result
     except Exception as exc:
         return {'running': False, 'verified': False, 'reason': str(exc)[:300]}
 
