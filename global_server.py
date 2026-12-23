@@ -19,6 +19,7 @@ import service
 STATE = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / '.local' / 'share'))) / 'cc-handoff' / 'projects'
 _ROOT_CACHE: dict[str, Path] = {}
 _QUEUE_CACHE: dict[Path, Queue] = {}
+CODEX_SESSIONS = Path.home() / '.codex' / 'sessions'
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_REPORT_IMAGES = 20
 mcp = FastMCP('Claudex Mcp', log_level='ERROR', instructions=(
@@ -174,6 +175,66 @@ def bind_current_codex_chat(project_path: str, project_plan: str) -> dict:
     if not project_plan.strip():
         raise QueueError('Provide the agreed project plan')
     return bind_codex_thread(project_path, thread_id, project_plan)
+
+
+@mcp.tool()
+def auto_bind_codex_chat(project_path: str, project_plan: str | None = None) -> dict:
+    """Bind the Codex chat opened on this project folder, detected from Codex session files.
+
+    Codex Desktop records each chat's working folder and thread ID on disk, so a new
+    project needs no manual install: open the Codex chat in the project folder, then
+    call this once. Without project_plan, the chat's first user message becomes the plan.
+    Ambiguous matches (several different chats on the same folder) are refused, never guessed.
+    """
+    root = project_root(project_path)
+    threads = []
+    seen = set()
+    session_files = sorted(CODEX_SESSIONS.rglob('rollout-*.jsonl'),
+                           key=lambda f: f.stat().st_mtime, reverse=True)[:50]
+    for session in session_files:
+        try:
+            meta = json.loads(session.open(encoding='utf-8').readline())['payload']
+        except (OSError, ValueError, KeyError, StopIteration):
+            continue
+        thread_id = str(meta.get('id') or '')
+        cwd = str(meta.get('cwd') or '')
+        if not re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', thread_id) or not cwd:
+            continue
+        try:
+            # The chat was opened on this folder, or on a folder containing it.
+            if Path(cwd).resolve() != root and not root.is_relative_to(Path(cwd).resolve()):
+                continue
+        except (OSError, ValueError):
+            continue
+        if thread_id not in seen:
+            seen.add(thread_id)
+            threads.append(thread_id)
+    if not threads:
+        raise QueueError('No Codex chat found for this folder. Open the Codex chat in the project folder first.')
+    if len(threads) > 1:
+        raise QueueError('Several Codex chats match this folder; bind one manually with bind_codex_thread: '
+                         + ', '.join(threads[:5]))
+    thread_id = threads[0]
+    if project_plan is None:
+        project_plan = first_codex_user_message(CODEX_SESSIONS, thread_id) or ''
+    return bind_codex_thread(str(root), thread_id, project_plan)
+
+
+def first_codex_user_message(sessions_dir, thread_id):
+    """First user message of a Codex session, as a plan seed."""
+    for session in sorted(sessions_dir.rglob(f'rollout-*{thread_id}*.jsonl'), key=lambda f: f.stat().st_mtime):
+        try:
+            for line in session.open(encoding='utf-8'):
+                entry = json.loads(line)
+                payload = entry.get('payload', {})
+                if payload.get('type') == 'message' and payload.get('role') == 'user':
+                    texts = [part.get('text', '') for part in payload.get('content', []) if isinstance(part, dict)]
+                    text = '\n'.join(t for t in texts if t).strip()
+                    if text and 'CODEX_THREAD_ID' not in text:
+                        return text[:60000]
+        except (OSError, ValueError, KeyError):
+            continue
+    return None
 
 
 @mcp.tool()

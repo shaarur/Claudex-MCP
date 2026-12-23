@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,6 +6,43 @@ from unittest.mock import patch
 
 import global_server as g
 from queue_core import Queue, QueueError
+
+
+class AutoBindTests(unittest.TestCase):
+    def write_session(self, sessions, thread_id, cwd, plan):
+        folder = sessions / '2026' / '12' / '23'
+        folder.mkdir(parents=True, exist_ok=True)
+        session = folder / f'rollout-2026-12-23T00-00-00-{thread_id}_{thread_id}.jsonl'
+        session.write_text(json.dumps({'payload': {'id': thread_id, 'cwd': cwd, 'type': 'session_meta'}}) + '\n'
+                           + json.dumps({'payload': {'type': 'message', 'role': 'user',
+                                                     'content': [{'text': plan}]}}) + '\n', encoding='utf-8')
+        return session
+
+    def test_auto_binds_the_chat_opened_on_this_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            g.git(root, 'init', '-q')
+            sessions = Path(tmp) / 'sessions'
+            self.write_session(sessions, '01a29903-358d-7dd3-acc0-4c7fff8dd9aa', str(root), 'Plan from the chat.')
+            with patch.object(g, 'STATE', Path(tmp) / 'state'), patch.object(g, 'CODEX_SESSIONS', sessions):
+                result = g.auto_bind_codex_chat(str(root))
+            self.assertTrue(result['bound'])
+            self.assertEqual(result['thread_id'], '01a29903-358d-7dd3-acc0-4c7fff8dd9aa')
+            with patch.object(g, 'STATE', Path(tmp) / 'state'):
+                self.assertIn('Plan from the chat.', g.get_project_context(str(root))['project_plan'])
+
+    def test_refuses_to_guess_between_two_chats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            g.git(root, 'init', '-q')
+            sessions = Path(tmp) / 'sessions'
+            self.write_session(sessions, '01a29903-358d-7dd3-acc0-4c7fff8dd9aa', str(root), 'Plan A')
+            self.write_session(sessions, '01a29903-358d-7dd3-acc0-4c7fff8dd9bb', str(root), 'Plan B')
+            with patch.object(g, 'STATE', Path(tmp) / 'state'), patch.object(g, 'CODEX_SESSIONS', sessions):
+                with self.assertRaisesRegex(QueueError, 'bind one manually'):
+                    g.auto_bind_codex_chat(str(root))
 
 
 class V2Tests(unittest.TestCase):

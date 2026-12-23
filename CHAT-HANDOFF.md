@@ -12,8 +12,11 @@ repository with staged files requires manual resolution.
 In the intended Codex reviewer chat, call `bind_current_codex_chat` with
 the agreed plan. This uses the MCP process's `CODEX_THREAD_ID` when available.
 If the host does not pass that variable, use `bind_codex_thread` with the
-actual ID from the intended Codex session. Never bind from cc-haha or guess
-an ID. Existing bindings cannot be silently replaced.
+actual ID from the intended Codex session. Alternatively, call
+`auto_bind_codex_chat` once after opening the Codex chat in the project
+folder: it detects the chat from Codex's own session files (folder + thread
+ID on disk) and refuses to guess when several chats match. Never bind from
+cc-haha or guess an ID. Existing bindings cannot be silently replaced.
 
 Use `get_handoff_status` for status, time by state, repair count and the
 recorded notification result. It makes no model calls. After a restart,
