@@ -80,6 +80,15 @@ Tailscale IP and shows a QR code that opens `http://<tailscale-ip>:8766` on
 your phone. Connections from the tailnet (100.64/10) are accepted; everything
 outside loopback is still refused.
 
+## Using with other agents
+
+The queue is agent-agnostic: any MCP client (Claude Code, Codex CLI, another
+Claude chat) can act as the worker or the planner — register the server and
+call `create_task` / `claim_task` / `submit_report` / `submit_review` as
+usual. Built-in chat notification and auto-binding target Codex Desktop via
+the `codex` CLI; with other reviewers, poll the queue manually
+(`get_task_status` / `get_git_diff` → `submit_review`).
+
 ## Security model
 
 - The server never edits project files; the worker does, through its own tools.
