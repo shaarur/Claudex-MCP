@@ -429,6 +429,25 @@ def delete_task(project_path: str, task_id: str) -> dict:
 
 
 @mcp.tool()
+def delete_stale_tasks(project_path: str) -> dict:
+    """Bulk-delete every task in this project that is NOT currently IN_PROGRESS (owner-approved cleanup)."""
+    root = project_root(project_path)
+    folder = STATE / hashlib.sha256(str(root).casefold().encode()).hexdigest()
+    deleted, kept = [], []
+    for file in sorted(folder.glob('*.db')):
+        p = Queue(file).status()
+        if not p:
+            continue
+        if p['status'] == 'IN_PROGRESS':
+            kept.append({'task_id': p['id'], 'status': p['status']})
+            continue
+        _QUEUE_CACHE.pop(file, None)
+        file.unlink()
+        deleted.append({'task_id': p['id'], 'status': p['status']})
+    return {'deleted': deleted, 'kept': kept}
+
+
+@mcp.tool()
 def get_task_status(project_path: str, task_id: str) -> dict:
     """Read the task status in this project."""
     _, q = queue_for(project_path, task_id)
