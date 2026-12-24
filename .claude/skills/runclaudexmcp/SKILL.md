@@ -1,27 +1,37 @@
 ---
 name: runclaudexmcp
 description: Resume the Claudex MCP worker on an instruction that was already given but stopped mid-run. Use when the owner asks to continue/restart a previously assigned Claudex MCP task.
+arguments:
+  - project
 ---
 
 # Run Claudex MCP
 
-Resume work on a previously issued Claudex MCP instruction that stopped
-mid-run (session ended, worker died, owner interrupted).
+Resume a previously issued instruction that stopped mid-run — continue, do
+not restart from scratch.
 
-1. Run `handoff_preflight` with the absolute Git project path, then
-   `get_handoff_status` for the task. Read what stage it reached:
-   unclaimed / claimed with an active lease / report submitted awaiting
-   review / FAIL with a repair prompt.
-2. Recover state before touching code:
-   - Lease expired or worker died → `recover_task` (owner must confirm the
-     old worker is stopped; ask if unsure).
-   - Report already submitted → `wait_for_review` and handle the verdict
-     first; do not redo finished work.
-   - FAIL with `next_prompt` → that is the resume point.
-3. Claim as worker and continue the instruction from where it stopped,
-   against the same acceptance criteria and base commit as before.
-4. Commit and `submit_report` against the new head, `wait_for_review`, and
-   loop on FAIL until PASS, NEEDS_HUMAN, or an owner gate.
+## Step 0 — Guard
+If Claudex MCP tools are not available in this session, stop and tell the
+owner how to register the server; do nothing else.
 
-If no prior instruction can be found, tell the owner and offer
-`/waitclaudexmcp` instead of inventing a task.
+## Step 1 — Preflight
+Run `handoff_preflight` on `$project` (or the session's Git repo), then
+`get_handoff_status`. State in one sentence which task is unfinished and at
+what stage it stopped (unclaimed / lease held / report submitted / FAIL).
+
+## Step 2 — Confirm with the owner
+Ask: "Sambung task <title> dari stage <stage>?" Only proceed after a yes.
+If no unfinished instruction exists, say so and suggest `/waitclaudexmcp`
+instead — never invent a task.
+
+## Step 3 — Recover
+- Lease expired / worker died → `recover_task` (owner must confirm the old
+  worker is stopped).
+- Report already submitted → `wait_for_review` and handle the verdict first;
+  do not redo finished work.
+- FAIL with `next_prompt` → that is the resume point.
+
+## Step 4 — Continue
+Claim as worker and finish the instruction against the same criteria, commit,
+`submit_report`, `wait_for_review`, and loop on FAIL until PASS,
+NEEDS_HUMAN, or an owner gate.

@@ -1,27 +1,39 @@
 ---
 name: waitclaudexmcp
-description: Start the Claudex MCP worker loop for this project and stand by in wait_for_instruction mode, ready to claim and execute new tasks. Use when the owner says to run/standby/wait on Claudex MCP.
+description: Start the Claudex MCP worker and stand by for new instructions, reporting any leftover instruction first. Use when the owner says to run/standby/wait on Claudex MCP.
+arguments:
+  - project
 ---
 
 # Wait Claudex MCP
 
-Put this project's Claudex MCP worker into standby: connected, idle, waiting
-for new instructions without burning model calls.
+Put the worker into standby, with a clean handoff: report leftover state
+before working anything.
 
-1. Run `handoff_preflight` with the absolute Git project path. Fix what it
-   reports (Git state, binding) before continuing; call `get_project_context`
-   and follow the agreed plan.
-2. `claim_task` as worker. If no task is available, go straight to step 3.
-3. Call `wait_for_instruction` (pass the last `instruction_id` if one was
-   already received). This is the standby state — no model calls happen while
-   waiting.
-4. On `INSTRUCTION_READY`: claim as worker again, then execute the
-   instruction with normal project tools:
-   - Follow the instruction's acceptance criteria exactly.
-   - Edit files, `git commit` (the pre-commit hook bumps VERSION), then
-     `submit_report` with the head commit.
-   - Call `wait_for_review`. On PASS, return to step 3. On FAIL, fix per
-     `next_prompt` and resubmit. On NEEDS_HUMAN or a scope change, stop and
-     tell the owner.
-5. Stop only on PASSED+STOP, explicit `stop=true`, or an owner gate. To
-   switch off later, use `/stopclaudexmcp`.
+## Step 0 — Guard
+If Claudex MCP tools are not available in this session, stop and tell the
+owner how to register the server; do nothing else.
+
+## Step 1 — Preflight
+Run `handoff_preflight` on `$project` (or the session's Git repo). Then
+`get_handoff_status` and report in one sentence what the queue looks like.
+
+## Step 2 — Leftover state? Ask first
+- **Queue clean (no unfinished instruction)** → go straight to standby.
+- **An old instruction is pending or half-done** → ask the owner:
+  "Ada arahan lama: <title>. Buat sekarang, atau buang dan standby?"
+  Only work it after the owner agrees (or hand off to `runclaudexmcp`).
+- **Another session holds the lease** → report it and stand by anyway; do
+  not touch that task.
+
+## Step 3 — Standby
+Call `wait_for_instruction` (pass the last `instruction_id` if one exists).
+This is the idle state — no model calls while waiting.
+
+## Step 4 — New instruction arrives
+Claim as worker and execute with normal tools against the instruction's
+criteria: edit, `git commit`, `submit_report` with the head commit,
+`wait_for_review`. On PASS return to Step 3. On FAIL fix per `next_prompt`
+and resubmit. On NEEDS_HUMAN or a scope change, stop and tell the owner.
+Stop entirely only on PASSED+STOP, explicit `stop=true`, or an owner gate
+(use `/stopclaudexmcp`).

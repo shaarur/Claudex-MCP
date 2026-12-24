@@ -1,20 +1,31 @@
 ---
 name: claudexmcp
-description: Claudex MCP control — asks which mode to run (wait/standby, resume a stopped task, or stop everything). Use when the owner mentions Claudex MCP in any way (run, start, standby, continue, resume, stop).
+description: Claudex MCP control — asks which mode to run (wait/standby, resume a stopped task, or stop everything) before doing anything. Use when the owner mentions Claudex MCP in any way (run, start, standby, continue, resume, stop).
+arguments:
+  - project
 ---
 
 # Claudex MCP
 
-One entry point for all Claudex MCP modes. Never guess the mode.
+Entry point. Never act before confirming with the owner.
 
-1. Ask the owner which mode (AskUserQuestion, exactly these options):
-   - **Wait / standby** — start the worker and stand by for new instructions
-   - **Run / resume** — continue an instruction that stopped mid-run
-   - **Stop** — stop the worker and dashboard immediately
-2. Execute the matching skill's full flow:
-   - Wait → follow `waitclaudexmcp`
-   - Run → follow `runclaudexmcp`
-   - Stop → follow `stopclaudexmcp`
-3. Stop only on PASS+STOP, NEEDS_HUMAN, an owner gate, or the owner saying
-   stop. Never invent tasks and never leave a task mid-flight without
-   reporting its stage.
+## Step 0 — Guard
+If Claudex MCP tools (`handoff_preflight`, `claim_task`, `wait_for_instruction`,
+`submit_report`) are NOT available in this session: stop and tell the owner to
+register the server (`claudex-mcp` → `global_server.py`, stdio) in the MCP
+config and reload. Do not attempt anything else.
+
+## Step 1 — Ask before acting
+Use AskUserQuestion with two questions:
+
+1. **Mode** (exactly these options):
+   - Wait / standby — start the worker and wait for new instructions
+   - Run / resume — continue an instruction that stopped mid-run
+   - Stop — stop the worker and dashboard immediately
+2. **Project** — the project path. If `$project` was given, confirm it; if this
+   session's cwd is the right Git repo, offer it as the default; otherwise ask.
+
+## Step 2 — Execute
+Follow the chosen skill's full flow: `waitclaudexmcp`, `runclaudexmcp`, or
+`stopclaudexmcp`. In every state, end your reply by stating what happens next.
+Never invent tasks and never leave a task mid-flight without reporting its stage.
