@@ -7,10 +7,22 @@
 **AI Agent Handoff, Task Board & Review Dashboard** — a local MCP server that
 connects a coding agent (the worker) with a review agent (the planner/reviewer)
 through a durable local queue, so neither has to relay reports to you by hand.
-Ships with a read-only localhost dashboard.
 
 Built for the pairing of Claude Code (cc-haha) as the worker and Codex Desktop
 as the reviewer, but the queue itself is agent-agnostic.
+
+## Features
+
+- **Task board with frozen criteria** — the planner locks acceptance criteria
+  and a plan snapshot; the worker claims a lease and reports against a Git head.
+- **Real evidence review** — reviewers read the actual committed diff and
+  sha256-verified screenshots, then return PASS / FAIL (scoped repair) /
+  NEEDS_HUMAN.
+- **Read-only dashboard** — live queue overview, locks, review history and
+  projects on `127.0.0.1:8766` (desktop and mobile layouts).
+- **Monitor from your phone** — Tailscale QR in one click.
+- **Operator skills** — Claude Code plugin with `/claudexmcp` mode menu.
+- **Agent-agnostic** — works with any MCP-capable coding agent.
 
 <p align="center">
   <img src="docs/images/dashboard-overview.jpeg" alt="Dashboard overview" width="80%">
@@ -67,27 +79,26 @@ python service.py backup    # zip the queue state
 python service.py stop      # explicit stop is the only way it goes down
 ```
 
-Loopback-only, GET/HEAD only, SQLite opened `mode=ro`, lease tokens redacted.
-Endpoints: `/api/queue`, `/api/diff` (the reviewed diff) and `/api/image`
-(committed report screenshots only, sha256-checked against the stored report).
+GET/HEAD only, SQLite opened `mode=ro`, lease tokens redacted.
+Endpoints: `/api/queue`, `/api/diff` (the reviewed diff), `/api/image`
+(committed report screenshots only, sha256-checked against the stored report)
+and `/api/tailscale` (local Tailscale detection for the phone QR).
 
 ## Monitor from your phone (Tailscale)
 
-The dashboard stays loopback-only, but if you run
-[Tailscale](https://tailscale.com/download) on this PC and your phone (same
-account), click the phone icon in the dashboard Topbar: it detects your
-Tailscale IP and shows a QR code that opens `http://<tailscale-ip>:8766` on
-your phone. Connections from the tailnet (100.64/10) are accepted; everything
-outside loopback is still refused.
+Install [Tailscale](https://tailscale.com/download) on the PC and your phone
+(same account), then click the phone icon in the dashboard Topbar: it detects
+the local Tailscale IP and shows a QR code that opens
+`http://<tailscale-ip>:8766` on your phone. Connections from the tailnet
+(100.64/10) are accepted; everything outside loopback is still refused.
 
 ## Using with other agents
 
-The queue is agent-agnostic: any MCP client (Claude Code, Codex CLI, another
-Claude chat) can act as the worker or the planner — register the server and
-call `create_task` / `claim_task` / `submit_report` / `submit_review` as
-usual. Built-in chat notification and auto-binding target Codex Desktop via
-the `codex` CLI; with other reviewers, poll the queue manually
-(`get_task_status` / `get_git_diff` → `submit_review`).
+The queue is agent-agnostic: any MCP client can act as the worker or the
+planner — register the server and call `create_task` / `claim_task` /
+`submit_report` / `submit_review` as usual. Built-in chat notification and
+auto-binding target Codex Desktop via the `codex` CLI; with other reviewers,
+poll the queue manually (`get_task_status` / `get_git_diff` → `submit_review`).
 
 Coding agents that work as the worker (requirement: a stdio MCP client plus
 terminal and file-edit tools — no special integration needed):
@@ -109,15 +120,6 @@ Any other MCP-compatible agent works the same way: point it at
 (claim → edit → commit → `submit_report` → `wait_for_review`). Agents that
 stray from that loop get FAIL verdicts and rework, like any worker.
 
-## Security model
-
-- The server never edits project files; the worker does, through its own tools.
-- Writes are confined to the queue under `%LOCALAPPDATA%\cc-handoff\projects`.
-- Git writes: only an empty baseline commit in `prepare_project` (explicit opt-in).
-- Reviewers see the committed diff and sha256-verified screenshots; nothing else.
-- Notifications go to the bound Codex thread via the `codex` CLI; ambiguous
-  bindings are refused, never guessed.
-
 ## Operator skills (Claude Code plugin)
 
 Install the bundled skills into Claude Code:
@@ -128,7 +130,19 @@ Install the bundled skills into Claude Code:
 ```
 
 Gives you `/claudexmcp` (asks which mode: wait / resume / stop) plus
-`/waitclaudexmcp`, `/runclaudexmcp` and `/stopclaudexmcp`.
+`/waitclaudexmcp` (standby for new instructions), `/runclaudexmcp` (resume a
+task that stopped mid-run) and `/stopclaudexmcp` (stop worker and dashboard).
+
+## Security model
+
+- The server never edits project files; the worker does, through its own tools.
+- Writes are confined to the queue under `%LOCALAPPDATA%\cc-handoff\projects`.
+- Git writes: only an empty baseline commit in `prepare_project` (explicit opt-in).
+- Reviewers see the committed diff and sha256-verified screenshots; nothing else.
+- Notifications go to the bound Codex thread via the `codex` CLI; ambiguous
+  bindings are refused, never guessed.
+- Client access is gated to loopback plus the tailnet (100.64/10); everything
+  else is refused, and non-IP Host headers are rejected.
 
 ## Docs
 
