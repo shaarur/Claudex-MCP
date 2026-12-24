@@ -34,10 +34,11 @@ instruction, say the queue is already clean and just go to Step 4.
 - **Then `delete_task`** with the project path and task id — the task and
   its history are permanently removed and the queue is clean.
 
-## Step 4 — Standby (never stop on an empty queue)
+## Step 4 — Standby (the turn NEVER ends here)
 - **Task available** → `wait_for_instruction` with the last `instruction_id`.
-- **Queue empty** → poll `list_tasks` every 2–3 min (longer, e.g. 5 min, while a review is in flight — reviews take time) ("Standby — menunggu task
-  dari planner...") and keep the loop running.
+- **Queue empty** → loop on `wait_for_task` (blocks server-side ~10 min);
+  on timeout say one line "Standby — menunggu task dari planner..." and call
+  it again — never write a final summary or end the turn, that kills the session.
 On the next real instruction: work it, commit, `submit_report`,
 `wait_for_review`, and loop on FAIL until PASS, NEEDS_HUMAN, or an owner
 gate. After PASS, return to this standby — the chat stops only on owner

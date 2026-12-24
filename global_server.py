@@ -448,6 +448,24 @@ def delete_stale_tasks(project_path: str) -> dict:
 
 
 @mcp.tool()
+def wait_for_task(project_path: str, timeout_sec: int = 600) -> dict:
+    """Server-side long-poll: block until a claimable task exists (no model calls)."""
+    root = project_root(project_path)
+    folder = STATE / hashlib.sha256(str(root).casefold().encode()).hexdigest()
+    deadline = time.time() + max(10, min(int(timeout_sec), 900))
+    while time.time() < deadline:
+        ready = []
+        for file in sorted(folder.glob('*.db')):
+            p = Queue(file).status()
+            if p and p['status'] == 'INSTRUCTION_READY' and not p.get('stop_requested'):
+                ready.append({'task_id': p['id'], 'title': (p.get('prompt') or '')[:120]})
+        if ready:
+            return {'ready': True, 'tasks': ready}
+        time.sleep(5)
+    return {'ready': False, 'tasks': []}
+
+
+@mcp.tool()
 def get_task_status(project_path: str, task_id: str) -> dict:
     """Read the task status in this project."""
     _, q = queue_for(project_path, task_id)

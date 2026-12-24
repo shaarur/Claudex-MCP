@@ -28,12 +28,15 @@ in one sentence what the queue looks like.
 - **Another session holds the lease** → report it and stand by anyway; do
   not touch that task.
 
-## Step 3 — Standby (never stop on an empty queue)
+## Step 3 — Standby (the turn NEVER ends here)
 - **Task available / instruction pending** → `wait_for_instruction` with the
   last `instruction_id` (idle, no model calls while waiting).
-- **Queue empty / project unbound** → do NOT stop. Poll `list_tasks` every
-  30–60s and say "Standby — menunggu task dari planner...". When a task
-  appears, claim and work it.
+- **Queue empty / project unbound** → do NOT write a final summary and do NOT
+  end your turn — an ended turn kills the session. Instead loop forever:
+  call `wait_for_task` (blocks server-side up to ~10 min, no model calls);
+  on `ready: true` claim the task and work it; on timeout, say one short
+  line "Standby — menunggu task dari planner..." and call `wait_for_task`
+  again.
 
 ## Step 4 — New instruction arrives
 Claim as worker and execute with normal tools against the instruction's

@@ -25,5 +25,5 @@ after a yes. If nothing is deletable, say the queue is already clean.
 
 ## Step 3 — Delete
 Call `delete_stale_tasks` once, report the result, then stand by
-(poll `list_tasks` every 2–3 min for new planner tasks, like
-`waitclaudexmcp` Step 3 — never stop on an empty queue).
+(loop on `wait_for_task` like `waitclaudexmcp` Step 3 — the turn never ends
+on an empty queue).
