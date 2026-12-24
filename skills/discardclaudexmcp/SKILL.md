@@ -20,24 +20,23 @@ Run `handoff_preflight` on `$project` (or the session's Git repo), then
 "<title> at stage <stage>".
 
 ## Step 2 — Confirm
-Ask: "Discard '<title>' and stand by? The instruction stays in history but
-will not be worked." Proceed only after a yes. If there is no pending
+Ask: "Delete '<title>' and stand by? The task and its history will be
+permanently deleted." Proceed only after a yes. If there is no pending
 instruction, say the queue is already clean and just go to Step 4.
 
 ## Step 3 — Discard
 - **If the task is IN_PROGRESS under a lease** (including your own):
   `send_instruction` with `stop=true` first, then wait for the lease to
-  clear (`get_handoff_status` shows STOPPED / no lease). Do NOT send the
-  reset prompt to a busy task — the server rejects it with
+  clear (`get_handoff_status` shows STOPPED / no lease). Do NOT delete or
+  send prompts to a busy task — the server rejects it with
   "Task is busy or waiting for a decision". Do not run any git commands
   during a discard.
-- **Then**, as planner, `send_instruction` with a short reset prompt such
-  as: "DISCARDED — skip this instruction. Stand by; new instructions will
-  follow." This supersedes the old pending instruction in the queue.
+- **Then `delete_task`** with the project path and task id — the task and
+  its history are permanently removed and the queue is clean.
 
 ## Step 4 — Standby (never stop on an empty queue)
 - **Task available** → `wait_for_instruction` with the last `instruction_id`.
-- **Queue empty** → poll `list_tasks` every 30–60s ("Standby — menunggu task
+- **Queue empty** → poll `list_tasks` every 2–3 min (longer, e.g. 5 min, while a review is in flight — reviews take time) ("Standby — menunggu task
   dari planner...") and keep the loop running.
 On the next real instruction: work it, commit, `submit_report`,
 `wait_for_review`, and loop on FAIL until PASS, NEEDS_HUMAN, or an owner

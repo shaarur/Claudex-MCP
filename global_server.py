@@ -413,6 +413,22 @@ def list_tasks(project_path: str) -> list[dict]:
 
 
 @mcp.tool()
+def delete_task(project_path: str, task_id: str) -> dict:
+    """Delete a task and its history (owner-approved discard only). Refuses tasks that are IN_PROGRESS."""
+    root, q = queue_for(project_path, task_id)
+    p = q.status()
+    if not p:
+        return {'deleted': False, 'reason': 'Task not found'}
+    if p['status'] == 'IN_PROGRESS':
+        raise QueueError('Task is in progress; send stop=true first, then delete after it stops')
+    db_path = STATE / hashlib.sha256(str(root).casefold().encode()).hexdigest() / (
+        hashlib.sha256(task_id.encode()).hexdigest() + '.db')
+    _QUEUE_CACHE.pop(db_path, None)
+    db_path.unlink()
+    return {'deleted': True, 'task_id': task_id}
+
+
+@mcp.tool()
 def get_task_status(project_path: str, task_id: str) -> dict:
     """Read the task status in this project."""
     _, q = queue_for(project_path, task_id)
