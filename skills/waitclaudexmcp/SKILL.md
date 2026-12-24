@@ -15,8 +15,10 @@ If Claudex MCP tools are not available in this session, stop and tell the
 owner how to register the server; do nothing else.
 
 ## Step 1 — Preflight
-Run `handoff_preflight` on `$project` (or the session's Git repo). Then
-`get_handoff_status` and report in one sentence what the queue looks like.
+Run `handoff_preflight` on `$project` (or the session's Git repo). Then read
+the queue: use `get_handoff_status` only when a task exists (it errors
+without a task_id) — otherwise `list_tasks` / `get_project_context`. Report
+in one sentence what the queue looks like.
 
 ## Step 2 — Leftover state? Ask first
 - **Queue clean (no unfinished instruction)** → go straight to standby.

@@ -33,7 +33,9 @@ yes. If no unfinished instruction exists, say so and suggest
   do not redo finished work.
 - FAIL with `next_prompt` → that is the resume point.
 
-## Step 4 — Continue
+## Step 4 — Continue, then stand by
 Claim as worker and finish the instruction against the same criteria, commit,
 `submit_report`, `wait_for_review`, and loop on FAIL until PASS,
-NEEDS_HUMAN, or an owner gate.
+NEEDS_HUMAN, or an owner gate. After PASS, do NOT end the session — return
+to standby polling (like `waitclaudexmcp` Step 3) and keep waiting for the
+next instruction. The chat stops only on owner request (`/stopclaudexmcp`).

@@ -35,8 +35,11 @@ instruction, say the queue is already clean and just go to Step 4.
   as: "DISCARDED — skip this instruction. Stand by; new instructions will
   follow." This supersedes the old pending instruction in the queue.
 
-## Step 4 — Standby
-Claim as worker if needed, then `wait_for_instruction` with the last
-`instruction_id`. On the next real instruction: work it, commit,
-`submit_report`, `wait_for_review`, and loop on FAIL until PASS,
-NEEDS_HUMAN, or an owner gate.
+## Step 4 — Standby (never stop on an empty queue)
+- **Task available** → `wait_for_instruction` with the last `instruction_id`.
+- **Queue empty** → poll `list_tasks` every 30–60s ("Standby — menunggu task
+  dari planner...") and keep the loop running.
+On the next real instruction: work it, commit, `submit_report`,
+`wait_for_review`, and loop on FAIL until PASS, NEEDS_HUMAN, or an owner
+gate. After PASS, return to this standby — the chat stops only on owner
+request.
