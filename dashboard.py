@@ -778,8 +778,9 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
                         max_runs = to_int_or_none(
                             row_get(d, "max_runs", "maxRuns", "max_attempts", default=None)
                         )
+                        # Soft alert: any task that has been bounced by the reviewer shows as Rework.
                         rework_flag = bool(
-                            row_get(d, "is_rework", "rework", default=False)
+                            row_get(d, "is_rework", "rework", default=meta.get("failure_count"))
                         )
 
                         raw_criteria = parse_json_maybe(row_get(d, "criteria"))
