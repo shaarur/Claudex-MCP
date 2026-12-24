@@ -101,12 +101,12 @@ class QueueTests(unittest.TestCase):
         with self.assertRaises(QueueError):
             self.q.review(r['lease_token'], r['report_id'], 'FAIL', {}, 'old')
 
-    def test_expired_writer_requires_human_not_second_writer(self):
+    def test_expired_writer_requeues_not_needs_human(self):
         self.worker()
         self.now += 14401
         self.q.recover()
-        self.assertEqual(self.q.status()['status'], 'NEEDS_HUMAN')
-        self.assertIsNone(self.worker())
+        self.assertEqual(self.q.status()['status'], 'INSTRUCTION_READY')
+        self.assertTrue(self.worker())
 
     def test_heartbeat_extends_only_current_lease(self):
         w = self.worker()

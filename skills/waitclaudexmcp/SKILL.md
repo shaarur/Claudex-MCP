@@ -30,7 +30,13 @@ in one sentence what the queue looks like.
 
 ## Step 3 — Standby (the turn NEVER ends here)
 - **Task available / instruction pending** → `wait_for_instruction` with the
-  last `instruction_id` (idle, no model calls while waiting).
+  last `instruction_id` and `standby: true` (idle, no model calls while
+  waiting — it keeps waiting server-side even while the task sits in
+  NEEDS_HUMAN / AWAITING_HUMAN_APPROVAL until the owner acts).
+- If a standby call returns NEEDS_HUMAN or AWAITING_HUMAN_APPROVAL (only
+  happens with `standby: false` or on WAIT_TIMEOUT), report it to the owner
+  in one line, then immediately call `wait_for_instruction` again with the
+  same `instruction_id` and `standby: true`.
 - **Queue empty / project unbound** → do NOT write a final summary and do NOT
   end your turn — an ended turn kills the session. Instead loop forever:
   call `wait_for_task` (blocks server-side up to ~10 min, no model calls);

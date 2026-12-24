@@ -37,7 +37,8 @@ say the queue is already clean and just go to Step 4.
   its history are permanently removed and the queue is clean.
 
 ## Step 4 — Standby (the turn NEVER ends here)
-- **Task available** → `wait_for_instruction` with the last `instruction_id`.
+- **Task available** → `wait_for_instruction` with the last `instruction_id`
+  and `standby: true` (keeps waiting server-side on NEEDS_HUMAN too).
 - **Queue empty** → loop on `wait_for_task` (blocks server-side ~10 min);
   on timeout say one line "Standby — menunggu task dari planner..." and call
   it again — never write a final summary or end the turn, that kills the session.

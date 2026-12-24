@@ -178,5 +178,32 @@ class BlockingWaitTests(unittest.TestCase):
                 self.assertEqual(q.status()['prompt'], 'Phase two: next feature')
 
 
+    def test_standby_wait_blocks_on_needs_human(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            g.git(root, 'init', '-q')
+            g.git(root, '-c', 'user.name=Test', '-c', 'user.email=test@localhost',
+                  '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline')
+            with patch.object(g, 'STATE', Path(tmp) / 'state'):
+                g.create_task(str(root), 'phase', 'Implement example', ['Works'])
+                _, q = g.queue_for(str(root), 'phase')
+                worker = q.claim('worker', 'test')
+                q.block('Waiting on the owner')
+                self.assertEqual(q.status()['status'], 'NEEDS_HUMAN')
+                # Default (non-standby): the worker is told immediately so it can report to the owner.
+                view = asyncio.run(g.wait_for_instruction(str(root), 'phase', worker.get('instruction_id', '')))
+                self.assertEqual(view['status'], 'NEEDS_HUMAN')
+                # Standby: unchanged owner decision must not bounce the model.
+                held = asyncio.run(g.wait_for_instruction(str(root), 'phase', worker.get('instruction_id', ''),
+                                                          timeout_seconds=1, standby=True))
+                self.assertEqual((held['status'], held['wait_result']), ('NEEDS_HUMAN', 'WAIT_TIMEOUT'))
+                # Once the owner acts (here: stop request), the standby wait ends immediately.
+                q.send_instruction(stop=True)
+                resumed = asyncio.run(g.wait_for_instruction(str(root), 'phase', worker.get('instruction_id', ''),
+                                                             timeout_seconds=5, standby=True))
+                self.assertEqual(resumed['status'], 'STOP')
+
+
 if __name__ == '__main__':
     unittest.main()

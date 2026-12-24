@@ -242,7 +242,12 @@ class Queue:
                 p['recovery_count'] += 1
                 # A writer must be stopped by the controller before a human resumes it.
                 p['status'] = ('READY_FOR_REVIEW' if p['status'] == 'IN_REVIEW'
-                               and p['recovery_count'] <= 2 else 'NEEDS_HUMAN')
+                               and p['recovery_count'] <= 2 else 'INSTRUCTION_READY')
+                if p['status'] == 'INSTRUCTION_READY':
+                    p['next_prompt'] = ('Inspect the existing work and Git state before continuing. '
+                                        'Do not overwrite existing changes. The previous run ended '
+                                        'unexpectedly; fix and resubmit for Codex review.')
+                    self.new_instruction(p)
                 p['expired_state'] = expired_state
                 if p['status'] == 'READY_FOR_REVIEW':
                     notice = self.notification_read(db, p.get('report_id'))
@@ -356,14 +361,11 @@ class Queue:
             elif verdict == 'FAIL':
                 if not next_prompt.strip():
                     raise QueueError('FAIL requires a concrete repair instruction')
-                if p.get('evidence_only_review'):
-                    p['status'] = 'NEEDS_HUMAN'
-                    self.clear_lease(p)
-                else:
-                    self.bounce(p, next_prompt[:4000])
+                self.bounce(p, next_prompt[:4000])
             else:
-                p['status'] = 'NEEDS_HUMAN'
-                self.clear_lease(p)
+                # Every decision comes from the Codex review: a blocked report goes back
+                # to the worker for another round instead of parking in NEEDS_HUMAN.
+                self.bounce(p, (next_prompt or 'Codex review blocked this report; address the review notes and resubmit for review.')[:4000])
             p['review'] = dict(verdict=verdict, evidence=evidence, next_prompt=next_prompt)
             self.notification_ack(db, report_id, 'completed')
             response = self.save(db, p, 'Review: ' + verdict)

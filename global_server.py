@@ -679,14 +679,16 @@ async def wait_for_review(project_path: str, task_id: str, timeout_seconds: int 
 
 @mcp.tool()
 async def wait_for_instruction(project_path: str, task_id: str, last_instruction_id: str = '',
-                               timeout_seconds: int = 7200) -> dict:
+                               timeout_seconds: int = 7200, standby: bool = False) -> dict:
     """Wait in one tool call for the next Codex instruction. No model calls are made while waiting.
 
     Returns INSTRUCTION_READY with the instruction (repair=true after a FAIL), or NEEDS_HUMAN,
     AWAITING_HUMAN_APPROVAL or STOP. Keeps waiting while the task is PASSED or STOPPED
     (status WAITING) or the instruction is ALREADY_HANDLED. On WAIT_TIMEOUT nothing changed:
     call again with the same last_instruction_id. Pass the instruction_id you received last
-    time when reconnecting.
+    time when reconnecting. standby=true keeps waiting (no immediate return) while the task
+    sits in NEEDS_HUMAN or AWAITING_HUMAN_APPROVAL, so a standby loop must not spin the
+    model on an unchanged owner decision; the owner's action is returned as soon as it lands.
     """
     if not 1 <= timeout_seconds <= 86400:
         raise QueueError('timeout_seconds must be between 1 and 86400')
@@ -694,7 +696,10 @@ async def wait_for_instruction(project_path: str, task_id: str, last_instruction
     deadline = time.monotonic() + timeout_seconds
     while True:
         view = await asyncio.to_thread(q.instruction_status, last_instruction_id)
-        if view['status'] not in ('ALREADY_HANDLED', 'WAITING'):
+        waits = ('ALREADY_HANDLED', 'WAITING')
+        if standby and view['status'] in ('NEEDS_HUMAN', 'AWAITING_HUMAN_APPROVAL'):
+            pass  # owner decision pending; wait for it instead of bouncing the model
+        elif view['status'] not in waits:
             return view
         remaining = deadline - time.monotonic()
         if remaining <= 0:
