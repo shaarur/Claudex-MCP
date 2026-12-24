@@ -23,9 +23,10 @@ First give a one-line intro, e.g.:
 "Claudex MCP tracks your AI agent tasks through the dashboard. What would you like to do?"
 Then ask:
 
-1. **Mode** (exactly these options, with these descriptions):
-   - **Run / resume** — "Continue the task that stopped halfway: work, commit, submit for review"
+1. **Mode** — always show ALL FOUR options, in this order, with these
+   descriptions (never omit any, even if it seems irrelevant):
    - **Wait / standby** — "Start the worker and wait for new instructions; leave the old one untouched"
+   - **Run / resume** — "Continue the task that stopped halfway: work, commit, submit for review"
    - **Discard & wait** — "Delete the old instruction, then stand by for a new one"
    - **Stop** — "Shut down the worker & dashboard immediately"
 2. **Project** — the project path. If `$project` was given, confirm it; if this
