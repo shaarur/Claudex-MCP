@@ -5,6 +5,7 @@ import type { ProjectRecord } from '../data/dashboardData';
 interface TopbarProps {
   projects: ProjectRecord[];
   scope: string;
+  version: string;
   onScopeChange: (nextScope: string) => void;
   refreshRemaining: number;
   refreshInterval: number;
@@ -21,6 +22,7 @@ interface TopbarProps {
 export function Topbar({
   projects,
   scope,
+  version,
   onScopeChange,
   refreshRemaining,
   refreshInterval,
@@ -335,11 +337,11 @@ export function Topbar({
 
           <div
             className="hidden lg:flex h-9 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 font-mono text-[11px] font-medium text-ink-soft tabular-nums whitespace-nowrap shrink-0"
-            title={`System version v${__APP_VERSION__}`}
-            aria-label={`System version v${__APP_VERSION__}`}
+            title={`System version v${version}`}
+            aria-label={`System version v${version}`}
           >
             <Tag className="h-3.5 w-3.5 text-mint/85" aria-hidden="true" />
-            <span>v{__APP_VERSION__}</span>
+            <span>v{version}</span>
           </div>
         </div>
       </div>

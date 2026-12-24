@@ -122,6 +122,13 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.get(port, '/api/queue', host=f'100.100.100.100:{port}')[0], 200)
         self.assertEqual(self.get(port, '/api/queue', host=f'192.168.1.5:{port}')[0], 403)
 
+    def test_token_gate_helpers_and_version(self):
+        self.assertFalse(dashboard.token_ok(None, 'abc'))
+        self.assertFalse(dashboard.token_ok('abc', None))
+        self.assertFalse(dashboard.token_ok('abc', 'abc '))
+        self.assertTrue(dashboard.token_ok('abc', 'abc'))
+        self.assertEqual(dashboard.read_repo_version(), (dashboard.Path(__file__).parent / 'VERSION').read_text().strip())
+
     def test_tailscale_endpoint_reports_availability(self):
         dashboard._TAILSCALE_CACHE.update(at=0.0, payload={'available': False})
         original = dashboard.subprocess.run

@@ -187,6 +187,22 @@ def spawn_supervisor(port=PORT, exit_with=None):
     subprocess.Popen(command, **options)
 
 
+def ensure_token():
+    """Tailnet access token: generated once, shown on start, required by non-loopback clients."""
+    token_file = DIR / 'token'
+    try:
+        existing = token_file.read_text(encoding='utf-8').strip()
+    except OSError:
+        existing = ''
+    if existing:
+        return existing
+    import secrets
+    token = secrets.token_hex(8)
+    DIR.mkdir(parents=True, exist_ok=True)
+    token_file.write_text(token + '\n', encoding='utf-8')
+    return token
+
+
 def start(port=PORT, exit_with=None, spawn=None):
     """Start once, or report the verified running instance. Never creates a duplicate."""
     if probe(port):
@@ -210,9 +226,14 @@ def start(port=PORT, exit_with=None, spawn=None):
     lock.close()
     (spawn or spawn_supervisor)(port, exit_with)
     ok = verify(8, port)
-    return {'running': ok, 'verified': ok, 'url': url(port), 'started': True,
-            'pid': read_status().get('supervisor_pid'),
-            'reason': None if ok else 'Started, but no verified HTTP answer yet; check the dashboard log.'}
+    result = {'running': ok, 'verified': ok, 'url': url(port), 'started': True,
+              'pid': read_status().get('supervisor_pid'),
+              'reason': None if ok else 'Started, but no verified HTTP answer yet; check the dashboard log.'}
+    try:
+        result['tailnet_token'] = ensure_token()
+    except OSError:
+        pass
+    return result
 
 
 def stop(port=PORT):

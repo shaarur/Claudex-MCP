@@ -88,6 +88,7 @@ export interface OutboxSummary {
 export interface QueueApiPayload {
   generatedAt: string;
   source: 'sqlite-ro' | 'unavailable';
+  version?: string;
   queueDirExists: boolean;
   projectCount: number;
   projects: QueueProjectPayload[];

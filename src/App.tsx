@@ -63,6 +63,7 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>(__APP_VERSION__);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastCounter = useRef(0);
   const fetchInFlight = useRef(false);
@@ -136,20 +137,39 @@ export default function App() {
   }, []);
 
   const fetchQueueSnapshot = useCallback(
-    async (manual: boolean) => {
+    async (manual: boolean, retryWithToken = false) => {
       if (fetchInFlight.current) return;
       fetchInFlight.current = true;
       setSpinning(true);
       try {
+        const token = localStorage.getItem('claudexToken');
         const res = await fetch('/api/queue', {
           method: 'GET',
-          headers: { Accept: 'application/json' },
+          headers: {
+            Accept: 'application/json',
+            ...(token ? { 'X-Dashboard-Token': token } : {}),
+          },
           cache: 'no-store',
         });
+        if (res.status === 403 && !retryWithToken) {
+          const body = (await res.json()) as { error?: string };
+          if (body.error === 'Dashboard token required') {
+            const entered = window.prompt(
+              'Dashboard token required (shown by `python service.py start` on the PC):',
+            );
+            if (entered) {
+              localStorage.setItem('claudexToken', entered.trim());
+              fetchInFlight.current = false;
+              setSpinning(false);
+              return fetchQueueSnapshot(manual, true);
+            }
+          }
+        }
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
         }
         const payload = (await res.json()) as QueueApiPayload;
+        if (payload.version) setAppVersion(payload.version);
         const mapped = mapQueuePayload(payload, Date.now());
         setProjects(mapped.projects);
         setTasks(mapped.tasks);
@@ -356,6 +376,7 @@ export default function App() {
       <Topbar
         projects={projects}
         scope={scope}
+        version={appVersion}
         onScopeChange={(nextScope) => {
           setScope(nextScope);
           const label = nextScope === 'ALL' ? null : (projectLabels[nextScope] ?? nextScope);
