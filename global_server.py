@@ -709,7 +709,7 @@ async def wait_for_instruction(project_path: str, task_id: str, last_instruction
 
 @mcp.tool()
 def send_instruction(project_path: str, task_id: str, prompt: str = '', stop: bool = False,
-                     criteria: list[str] | None = None, base_commit: str | None = None,
+                     drain: bool = False, criteria: list[str] | None = None, base_commit: str | None = None,
                      required_images: list[str] | None = None, require_images: bool = False) -> dict:
     """Planner-side delivery of a new instruction to an idle task, or a stop request.
 
@@ -726,7 +726,7 @@ def send_instruction(project_path: str, task_id: str, prompt: str = '', stop: bo
     binding = get_project_context(str(root)) if criteria is not None else {}
     context = {'plan_snapshot': binding.get('project_plan'), 'plan_hash': binding.get('plan_hash'),
                'plan_version': binding.get('plan_version')}
-    return q.send_instruction(prompt, stop=stop, criteria=criteria, base_commit=base_commit,
+    return q.send_instruction(prompt, stop=stop, drain=drain, criteria=criteria, base_commit=base_commit,
                               context=context, required_images=images, require_images=require_images)
 
 

@@ -881,6 +881,10 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
                                 "updatedAt": str(row_get(d, "updated_at", "updatedAt", "created_at", default="")) or None,
                                 "hasReport": bool(report.get("base") and report.get("head")),
                                 "screenshotPaths": [i.get("path") for i in report.get("images", []) if i.get("path")],
+                                "failureCount": to_int_or_none(meta.get("failure_count")) or 0,
+                                "recoveries": to_int_or_none(meta.get("recovery_count")) or 0,
+                                "previousHead": (meta.get("previous_head") or "")[:12] or None,
+                                "createdAt": str(meta.get("created_at")) if meta.get("created_at") is not None else None,
                             }
                         )
             except sqlite3.Error as exc:

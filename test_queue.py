@@ -149,5 +149,21 @@ class QueueTests(unittest.TestCase):
         self.assertIsNone(self.q.status())
         with self.assertRaises(QueueError):
             self.q.send_instruction(prompt='Resend')
+
+    def test_bounce_records_previous_head_and_drain_stops_idle_worker(self):
+        w = self.worker()
+        head = 'abc123'
+        with self.q.transaction() as (db, phase):
+            phase['report'] = {'head': head}
+            self.q.save(db, phase, 'synthetic report')
+        self.q.report(w['lease_token'], 'report-1', {'head': head, 'passed': True})
+        r = self.q.claim('reviewer', 'rev')
+        self.q.review(r['lease_token'], r['report_id'], 'FAIL', {}, 'fix it')
+        p = self.q.status()
+        self.assertEqual(p['previous_head'], head)
+        self.assertEqual(p['failure_count'], 1)
+        self.q.send_instruction(drain=True)
+        view = self.q.instruction_status()
+        self.assertEqual((view['status'], view.get('drain')), ('STOP', True))
 if __name__ == '__main__':
     unittest.main()

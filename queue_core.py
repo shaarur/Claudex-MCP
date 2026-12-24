@@ -70,7 +70,8 @@ class Queue:
             p = dict(phase_id=phase_id, status='INSTRUCTION_READY', prompt=prompt,
                      next_prompt=prompt, criteria=criteria, failure_count=0, max_retries=None,
                      phase_version=0, report_id=None, report=None, lease_token=None,
-                     lease_owner=None, lease_until=0, recovery_count=0)
+                     lease_owner=None, lease_until=0, recovery_count=0,
+                     created_at=self.clock())
             if metadata:
                 p.update(metadata)
             self.new_instruction(p)
@@ -107,6 +108,9 @@ class Queue:
                 'repair': p['status'] == 'INSTRUCTION_READY' and p.get('failure_count', 0) > 0}
         if p.get('stop_requested'):
             return dict(view, status='STOP')
+        if p.get('drain_requested'):
+            # The worker calls this only when idle, so a pending drain means: exit cleanly.
+            return dict(view, status='STOP', drain=True)
         if p['status'] == 'INSTRUCTION_READY':
             # A task from before instruction IDs exists: hand it out once rather than forever.
             if current is None:
@@ -119,25 +123,30 @@ class Queue:
             return dict(view, status='WAITING')
         return view
 
-    def send_instruction(self, prompt='', stop=False, criteria=None, base_commit=None,
+    def send_instruction(self, prompt='', stop=False, drain=False, criteria=None, base_commit=None,
                          context=None, required_images=None, require_images=False):
         """Planner-side delivery to an idle task, or a stop request. A busy worker is never preempted.
 
-        New work after a review is a fresh phase: pass criteria and the current Git
-        baseline so stale frozen criteria, retry counts and report history are not reused.
-        The previous phase is archived and stays readable through get_handoff_status.
+        drain=true asks the worker to finish its current step, submit, and exit cleanly
+        without taking new work. New work after a review is a fresh phase: pass criteria
+        and the current Git baseline so stale frozen criteria, retry counts and report
+        history are not reused. The previous phase is archived and stays readable through
+        get_handoff_status.
         """
         with self.transaction() as (db, p):
             if not p or p['status'] not in ('INSTRUCTION_READY', 'STOPPED', 'PASSED'):
                 if not p:
                     raise QueueError('Create the task first')
-                if not stop:
+                if not stop and not drain:
                     raise QueueError('Task is busy or waiting for a decision; deliver the instruction after it waits')
             if stop:
                 p['stop_requested'] = True
                 if p['status'] == 'INSTRUCTION_READY':
                     p['status'] = 'STOPPED'
                 return self.save(db, p, 'Stop requested by planner')
+            if drain:
+                p['drain_requested'] = True
+                return self.save(db, p, 'Drain requested by planner')
             if not prompt.strip():
                 raise QueueError('Provide the instruction')
             if p['status'] == 'PASSED':
@@ -307,6 +316,8 @@ class Queue:
 
     def bounce(self, p, prompt):
         p['failure_count'] += 1
+        # Reviewer can diff prev_head..new_head instead of re-reading the whole history.
+        p['previous_head'] = (p.get('report') or {}).get('head')
         p['next_prompt'] = prompt
         p['status'] = 'INSTRUCTION_READY'
         self.new_instruction(p)
