@@ -20,9 +20,11 @@ Run `handoff_preflight` on `$project` (or the session's Git repo), then
 "<title> at stage <stage>".
 
 ## Step 2 — Confirm
-Ask: "Delete '<title>' and stand by? The task and its history will be
-permanently deleted." Proceed only after a yes. If there is no pending
-instruction, say the queue is already clean and just go to Step 4.
+Use AskUserQuestion (chips; numbered fallback) — e.g. options:
+1. **Yes, delete & stand by** — "Task and its history are permanently deleted"
+2. **No, keep it** — "Leave the task untouched; I stand by as-is"
+Proceed with delete only after a yes. If there is no pending instruction,
+say the queue is already clean and just go to Step 4.
 
 ## Step 3 — Discard
 - **If the task is IN_PROGRESS under a lease** (including your own):

@@ -35,7 +35,8 @@ Then classify, numbered:
   owner may consider "the problem": a dead worker still holding a lease)
 
 ## Step 2 — Confirm scope
-Ask, with chips or numbered options:
+Use AskUserQuestion (chips; also number the options and accept a bare
+number as the answer):
 1. **Clean stale only** — delete stale, keep active (default)
 2. **Force: delete everything** — including the active IN_PROGRESS task(s)
 Proceed only after a yes. If nothing is deletable in the chosen scope, say
