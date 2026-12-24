@@ -1,15 +1,44 @@
 # Claudex MCP
 
 <p align="center">
-  <img src="docs/images/hero-dashboard.jpeg" alt="Claudex MCP dashboard hero" width="100%">
+  <img src="docs/images/dashboard-v15.jpeg" alt="Claudex MCP dashboard" width="100%">
 </p>
 
-**AI Agent Handoff, Task Board & Review Dashboard** — a local MCP server that
-connects a coding agent (the worker) with a review agent (the planner/reviewer)
-through a durable local queue, so neither has to relay reports to you by hand.
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.ms.md">Bahasa Melayu</a> · <a href="README.id.md">Bahasa Indonesia</a>
+</p>
 
-Built for the pairing of Claude Code (cc-haha) as the worker and Codex Desktop
-as the reviewer, but the queue itself is agent-agnostic.
+**AI Agent Handoff & Review Coordinator** — a local MCP server that connects
+your AI coding agents with a reviewer chat through a durable local queue,
+with a live read-only dashboard.
+
+## Why Claudex MCP exists
+
+If you work with AI coding agents every day, you know the routine: the agent
+edits code, you ask it to report what it did, you paste that report to another
+chat for review, the reviewer finds problems, you paste the feedback back...
+all by hand, all mixed into one chat's memory until context turns to soup.
+
+Claudex MCP removes that relay work:
+
+- **You stop being the messenger.** The worker submits its report against a
+  real Git commit; the reviewer reads the actual committed diff and answers
+  PASS or FAIL with evidence. Nothing is relayed by hand.
+- **One clean memory per task.** Tasks live in a local queue, not in a chat's
+  context. Started a session and its memory is a mess? Open a new chat in the
+  same folder, stand by, and continue where the work left off.
+- **Real accountability.** Every verdict is grounded in the committed diff,
+  the audit trail is kept, and lease locks mean no two agents ever edit the
+  same task at once.
+- **You watch everything in one place.** A read-only dashboard shows every
+  project, lock, verdict and approval gate — on your desktop or your phone.
+
+It was built for the pairing of Claude Code (cc-haha) as the worker and Codex
+Desktop as the reviewer — but the queue is agent-agnostic.
+
+<p align="center">
+  <img src="docs/images/flow-agents.jpeg" alt="Claudex MCP architecture" width="100%">
+</p>
 
 ## Features
 
@@ -18,28 +47,19 @@ as the reviewer, but the queue itself is agent-agnostic.
 - **Real evidence review** — reviewers read the actual committed diff and
   sha256-verified screenshots, then return PASS / FAIL (scoped repair) /
   NEEDS_HUMAN.
-- **Read-only dashboard** — live queue overview, locks, review history and
-  projects on `127.0.0.1:8766` (desktop and mobile layouts).
-- **Monitor from your phone** — Tailscale QR in one click.
-- **Operator skills** — Claude Code plugin with `/claudexmcp` mode menu.
+- **Read-only dashboard** — queue overview, locks, review history and projects
+  on `127.0.0.1:8766`, desktop and mobile layouts.
+- **Monitor from your phone** — Tailscale QR in one click, with token-gated
+  tailnet access.
+- **Operator skills (Claude Code plugin)** — `/claudexmcp` asks what you want
+  (chips menu), then runs the right flow: wait, resume, discard, status, stop.
 - **Agent-agnostic** — works with any MCP-capable coding agent.
 
 <p align="center">
-  <img src="docs/images/dashboard-overview.jpeg" alt="Dashboard overview" width="80%">
+  <img src="docs/images/plugin-menu.jpeg" alt="Claudex MCP plugin menu" width="100%">
 </p>
 
 ## How it works
-
-<p align="center">
-  <img src="docs/images/handoff-flow.jpeg" alt="Handoff flow diagram" width="80%">
-</p>
-
-```
-worker (cc-haha) ──claim/report──▶ SQLite queue ◀──review── planner (Codex)
-                                        │
-                                        ▼
-                          read-only dashboard (127.0.0.1:8766)
-```
 
 1. The planner creates a task with frozen acceptance criteria and a plan snapshot.
 2. The worker claims a lease, edits code with its normal tools, commits, and
@@ -50,7 +70,7 @@ worker (cc-haha) ──claim/report──▶ SQLite queue ◀──review── 
    model calls; the worker stops only on explicit outcomes or owner gates.
 
 <p align="center">
-  <img src="docs/images/review-loop.jpeg" alt="Coding agent and reviewer chat handoff" width="80%">
+  <img src="docs/images/handoff-chats.jpeg" alt="Worker and reviewer chat handoff" width="100%">
 </p>
 
 ## Install
@@ -65,7 +85,7 @@ python -m unittest -q test_v2 test_evidence_review test_images test_global_wait 
 npm install && npx vite build   # dashboard frontend
 ```
 
-Register the server in your MCP client (both desktop apps) with
+Register the server in your MCP client with
 `claudex-mcp` → `global_server.py` (stdio). For a new project: open the Git
 root, bind the planner chat with `auto_bind_codex_chat` (or `bind_codex_thread`),
 then `create_task` and `claim_task` as worker.
@@ -89,8 +109,12 @@ and `/api/tailscale` (local Tailscale detection for the phone QR).
 Install [Tailscale](https://tailscale.com/download) on the PC and your phone
 (same account), then click the phone icon in the dashboard Topbar: it detects
 the local Tailscale IP and shows a QR code that opens
-`http://<tailscale-ip>:8766` on your phone. Connections from the tailnet
-(100.64/10) are accepted; everything outside loopback is still refused.
+`http://<tailscale-ip>:8766` on your phone. Tailnet clients must present the
+token printed by `python service.py start`; loopback on the PC needs no token.
+
+<p align="center">
+  <img src="docs/images/tailscale-qr-mobile.jpeg" alt="Tailscale QR phone monitoring" width="100%">
+</p>
 
 ## Using with other agents
 
@@ -114,11 +138,11 @@ terminal and file-edit tools — no special integration needed):
 | OpenHands | coding agent | yes |
 | Warp | CLI | yes |
 | GitHub Copilot agent | coding agent | yes |
+| Junie · Kiro · Trae AI | IDE agents | yes (documented) |
 
-Any other MCP-compatible agent works the same way: point it at
-`global_server.py` (stdio), then follow the worker loop in `CHAT-HANDOFF.md`
-(claim → edit → commit → `submit_report` → `wait_for_review`). Agents that
-stray from that loop get FAIL verdicts and rework, like any worker.
+One Git folder = one task queue, taken in turns: lease locks allow one active
+worker per task, and several tasks can queue up — but work them sequentially
+to keep state clean.
 
 ## Operator skills (Claude Code plugin)
 
@@ -129,9 +153,17 @@ Install the bundled skills into Claude Code:
 /plugin install claudex-mcp-tools@claudex-mcp
 ```
 
-Gives you `/claudexmcp` (asks which mode: wait / resume / stop) plus
-`/waitclaudexmcp` (standby for new instructions), `/runclaudexmcp` (resume a
-task that stopped mid-run) and `/stopclaudexmcp` (stop worker and dashboard).
+Then just type `/claudexmcp` (or say "run claudex") — it asks what you want
+with a clickable menu and runs the right flow:
+
+| Command | What it does |
+|---|---|
+| `/claudexmcp` | Asks the mode (chips menu: wait / run / discard / stop) |
+| `/waitclaudexmcp` | Start the worker and stand by for new instructions |
+| `/runclaudexmcp` | Continue a task that stopped mid-run |
+| `/discardclaudexmcp` | Delete the old instruction, then stand by |
+| `/statusclaudexmcp` | Read-only status report (worker, lease, verdict, dashboard) |
+| `/stopclaudexmcp` | Shut down the worker & dashboard immediately |
 
 ## Security model
 
@@ -141,8 +173,9 @@ task that stopped mid-run) and `/stopclaudexmcp` (stop worker and dashboard).
 - Reviewers see the committed diff and sha256-verified screenshots; nothing else.
 - Notifications go to the bound Codex thread via the `codex` CLI; ambiguous
   bindings are refused, never guessed.
-- Client access is gated to loopback plus the tailnet (100.64/10); everything
-  else is refused, and non-IP Host headers are rejected.
+- Client access is gated to loopback plus the tailnet (100.64/10) with a token
+  for tailnet clients; everything else is refused, and non-IP Host headers are
+  rejected.
 
 ## Docs
 
@@ -153,6 +186,7 @@ task that stopped mid-run) and `/stopclaudexmcp` (stop worker and dashboard).
 
 `VERSION` holds the release version; a local pre-commit hook bumps the patch
 number on project commits (enable with `git config --local core.hooksPath .githooks`).
+Tags `v*` auto-publish a GitHub Release with the tag message as notes.
 
 ## License
 
