@@ -25,9 +25,15 @@ will not be worked." Proceed only after a yes. If there is no pending
 instruction, say the queue is already clean and just go to Step 4.
 
 ## Step 3 — Discard
-As planner, `send_instruction` with a short reset prompt such as:
-"DISCARDED — skip this instruction. Stand by; new instructions will follow."
-This supersedes the old pending instruction in the queue.
+- **If the task is IN_PROGRESS under a lease** (including your own):
+  `send_instruction` with `stop=true` first, then wait for the lease to
+  clear (`get_handoff_status` shows STOPPED / no lease). Do NOT send the
+  reset prompt to a busy task — the server rejects it with
+  "Task is busy or waiting for a decision". Do not run any git commands
+  during a discard.
+- **Then**, as planner, `send_instruction` with a short reset prompt such
+  as: "DISCARDED — skip this instruction. Stand by; new instructions will
+  follow." This supersedes the old pending instruction in the queue.
 
 ## Step 4 — Standby
 Claim as worker if needed, then `wait_for_instruction` with the last
