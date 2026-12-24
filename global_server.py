@@ -398,10 +398,16 @@ def create_task(project_path: str, task_id: str, prompt: str, criteria: list[str
         image_path_check(name)
     context = get_project_context(str(root))
     base = git(root, 'rev-parse', 'HEAD').strip()
-    return q.create(task_id, prompt, criteria, metadata={
+    # Warn the planner when the baseline includes uncommitted or half-done worker work:
+    # a base_commit equal to the worker's head would make the reviewer diff look empty.
+    dirty = bool(git(root, 'status', '--porcelain').strip())
+    result = q.create(task_id, prompt, criteria, metadata={
         'base_commit': base, 'required_images': required, 'require_images': require_images,
         'plan_snapshot': context.get('project_plan'), 'plan_hash': context.get('plan_hash'),
         'plan_version': context.get('plan_version')})
+    result['base_commit'] = base
+    result['worktree_dirty'] = dirty
+    return result
 
 
 @mcp.tool()
