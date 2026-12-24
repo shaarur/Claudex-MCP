@@ -32,6 +32,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import threading
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -545,7 +546,11 @@ def normalize_events(
         ).strip()
         if not msg and event_type:
             msg = event_type.replace("_", " ").capitalize()
-        ts = row_get(d, "created_at", "ts", "timestamp", "occurred_at")
+        ts = row_get(d, "created_at", "ts", "timestamp", "occurred_at", "at")
+        try:
+            ts = datetime.fromtimestamp(float(ts), tz=timezone.utc).isoformat()
+        except (TypeError, ValueError):
+            ts = str(ts) if ts is not None else None
         severity = str(row_get(d, "severity", "level", default=payload.get("severity", ""))).strip().lower()
         events.append(
             {
@@ -917,6 +922,48 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_DIFF_CHARS = 60000
 
+_SNAPSHOT_CACHE: dict[str, Any] = {}
+_SNAPSHOT_LOCK = threading.Lock()
+
+
+def _snapshot_signature(projects_dir: Path) -> list[tuple[str, int, int]]:
+    """Stat every file the snapshot reads; a rebuild is only needed when one of these changes."""
+    sig: list[tuple[str, int, int]] = []
+    try:
+        for d in sorted(projects_dir.iterdir()):
+            if not d.is_dir():
+                continue
+            for f in sorted(d.iterdir()):
+                if f.name.endswith((".db", ".db-wal", ".db-shm")) or f.name in {
+                    "codex-binding.json", "project.json"
+                }:
+                    try:
+                        st = f.stat()
+                        # -wal/-shm mtimes churn on every reader; only their size signals new writes.
+                        if f.name.endswith((".db-wal", ".db-shm")):
+                            sig.append((str(f), 0, st.st_size))
+                        else:
+                            sig.append((str(f), st.st_mtime_ns, st.st_size))
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    return sig
+
+
+def cached_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
+    sig = _snapshot_signature(projects_dir)
+    with _SNAPSHOT_LOCK:
+        if _SNAPSHOT_CACHE.get("sig") == sig:
+            return _SNAPSHOT_CACHE["snap"]
+    snap = collect_queue_snapshot(projects_dir)
+    # Store the post-rebuild signature: reading can itself touch file stats (WAL checkpoints).
+    fresh = _snapshot_signature(projects_dir)
+    with _SNAPSHOT_LOCK:
+        _SNAPSHOT_CACHE["sig"] = fresh
+        _SNAPSHOT_CACHE["snap"] = snap
+    return snap
+
 
 def git_ro(repo: Path, *args) -> str:
     """Read-only git inspection of a registered repo."""
@@ -1121,7 +1168,7 @@ def make_handler(projects_dir: Path, dist_dir: Path):
                 clean_path = f"/{clean_path}"
 
             if clean_path == "/api/queue":
-                snapshot = collect_queue_snapshot(projects_dir)
+                snapshot = cached_queue_snapshot(projects_dir)
                 self._send_json(HTTPStatus.OK, snapshot, head_only=head_only)
                 return
 

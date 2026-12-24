@@ -439,11 +439,11 @@ def delete_stale_tasks(project_path: str, force: bool = False) -> dict:
         if not p:
             continue
         if p['status'] == 'IN_PROGRESS' and not force:
-            kept.append({'task_id': p['id'], 'status': p['status'], 'lease_until': p.get('lease_until')})
+            kept.append({'task_id': p['phase_id'], 'status': p['status'], 'lease_until': p.get('lease_until')})
             continue
         _QUEUE_CACHE.pop(file, None)
         file.unlink()
-        deleted.append({'task_id': p['id'], 'status': p['status']})
+        deleted.append({'task_id': p['phase_id'], 'status': p['status']})
     return {'deleted': deleted, 'kept': kept if not force else []}
 
 
@@ -458,7 +458,7 @@ def wait_for_task(project_path: str, timeout_sec: int = 600) -> dict:
         for file in sorted(folder.glob('*.db')):
             p = Queue(file).status()
             if p and p['status'] == 'INSTRUCTION_READY' and not p.get('stop_requested'):
-                ready.append({'task_id': p['id'], 'title': (p.get('prompt') or '')[:120]})
+                ready.append({'task_id': p['phase_id'], 'title': (p.get('prompt') or '')[:120]})
         if ready:
             return {'ready': True, 'tasks': ready}
         time.sleep(5)

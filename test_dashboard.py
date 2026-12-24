@@ -37,7 +37,16 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual((task['id'], task['projectKey'], task['title']), ('phase-1', 'project-key', 'Implement greeting'))
         self.assertEqual(len(task['criteria']), 2)
         self.assertTrue(data['events'])
+        self.assertTrue(data['events'][0]['ts'].startswith('1970-01-01T00:16:40'))  # clock=1000.0 as ISO UTC
         self.assertEqual(data['errors'], [])
+
+    def test_snapshot_cache_hits_until_queue_changes(self):
+        first = dashboard.cached_queue_snapshot(self.state)
+        second = dashboard.cached_queue_snapshot(self.state)
+        self.assertIs(second, first)
+        self.q.claim('worker', 'cc-test')  # writes to the db -> signature must change
+        third = dashboard.cached_queue_snapshot(self.state)
+        self.assertIsNot(third, first)
 
     def test_report_and_status_are_mapped(self):
         self.worker_report()
