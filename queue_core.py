@@ -11,6 +11,14 @@ class QueueError(ValueError):
     pass
 
 
+SCHEMA = '''
+    CREATE TABLE IF NOT EXISTS phase (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, at REAL, status TEXT, detail TEXT);
+    CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, request TEXT, response TEXT);
+    CREATE TABLE IF NOT EXISTS notifications (report_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+'''
+
+
 class Queue:
     def __init__(self, path, clock=time.time):
         self.path = Path(path)
@@ -18,12 +26,7 @@ class Queue:
         self.clock = clock
         with self.connect() as db:
             db.execute('PRAGMA journal_mode=WAL')
-            db.executescript('''
-                CREATE TABLE IF NOT EXISTS phase (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, at REAL, status TEXT, detail TEXT);
-                CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, request TEXT, response TEXT);
-                CREATE TABLE IF NOT EXISTS notifications (report_id TEXT PRIMARY KEY, data TEXT NOT NULL);
-            ''')
+            db.executescript(SCHEMA)
 
     @contextmanager
     def connect(self):
@@ -40,6 +43,9 @@ class Queue:
     @contextmanager
     def transaction(self):
         with self.connect() as db:
+            # Another server process may have deleted this db while ours held a cached Queue;
+            # sqlite3.connect would silently recreate an empty file, so re-ensure the schema.
+            db.executescript(SCHEMA)
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT data FROM phase WHERE id=1').fetchone()
             yield db, json.loads(row[0]) if row else None

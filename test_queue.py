@@ -138,5 +138,16 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(len(reopened.events()), 2)
 
 
+
+    def test_transaction_recreates_schema_after_external_delete(self):
+        # Another server process deletes the db while this process holds a cached Queue;
+        # the queue must degrade to "Create the task first", not crash on a missing table.
+        self.worker()
+        self.q.path.unlink()
+        with self.q.transaction() as (db, phase):
+            self.assertIsNone(phase)
+        self.assertIsNone(self.q.status())
+        with self.assertRaises(QueueError):
+            self.q.send_instruction(prompt='Resend')
 if __name__ == '__main__':
     unittest.main()
