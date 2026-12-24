@@ -16,12 +16,14 @@ register the server (`claudex-mcp` → `global_server.py`, stdio) in the MCP
 config and reload. Do not attempt anything else.
 
 ## Step 1 — Ask before acting
-Use AskUserQuestion with two questions:
+Use AskUserQuestion. First give a one-line intro, e.g.:
+"Claudex MCP memantau task AI agent melalui dashboard. Apa yang anda nak buat?"
+Then ask:
 
-1. **Mode** (exactly these options):
-   - Wait / standby — start the worker and wait for new instructions
-   - Run / resume — continue an instruction that stopped mid-run
-   - Stop — stop the worker and dashboard immediately
+1. **Mode** (exactly these options, with these descriptions):
+   - **Run / resume** — "Sambung task yang berhenti separuh jalan: kerja, commit, submit untuk review"
+   - **Wait / standby** — "Mula worker dan tunggu arahan baharu; arahan lama dibiarkan dahulu"
+   - **Stop** — "Matikan worker & dashboard serta-merta"
 2. **Project** — the project path. If `$project` was given, confirm it; if this
    session's cwd is the right Git repo, offer it as the default; otherwise ask.
 
