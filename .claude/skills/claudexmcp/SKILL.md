@@ -35,6 +35,16 @@ Then ask:
 
 ## Step 2 — Execute
 Follow the chosen skill's full flow: `waitclaudexmcp`, `runclaudexmcp`,
-`linkclaudexmcp`, `discardclaudexmcp`, or `stopclaudexmcp`. In every state, end your reply by
-stating what happens next. Never invent tasks and never leave a task
-mid-flight without reporting its stage.
+`linkclaudexmcp`, `discardclaudexmcp`, `cleantasksclaudexmcp`, or
+`stopclaudexmcp`.
+
+## Turn-end rules (prevent silent session death)
+The turn may ONLY end when:
+- the owner chose **Stop** (stopclaudexmcp), or
+- a step genuinely needs owner input (confirmation question asked, or
+  NEEDS_HUMAN reached), or
+- the owner invoked `/statusclaudexmcp` (one-shot report by design).
+Everything else — standby, waiting for a task, post-PASS idle — stays inside
+the turn via the `wait_for_task` loop (see waitclaudexmcp Step 3). Never end
+a turn with just a status message like "waiting for the planner..." — that
+kills the session.

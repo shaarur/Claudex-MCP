@@ -429,8 +429,8 @@ def delete_task(project_path: str, task_id: str) -> dict:
 
 
 @mcp.tool()
-def delete_stale_tasks(project_path: str) -> dict:
-    """Bulk-delete every task in this project that is NOT currently IN_PROGRESS (owner-approved cleanup)."""
+def delete_stale_tasks(project_path: str, force: bool = False) -> dict:
+    """Bulk-delete tasks in this project. Default keeps IN_PROGRESS; force=true deletes EVERYTHING, including tasks with active leases (owner-approved)."""
     root = project_root(project_path)
     folder = STATE / hashlib.sha256(str(root).casefold().encode()).hexdigest()
     deleted, kept = [], []
@@ -438,13 +438,13 @@ def delete_stale_tasks(project_path: str) -> dict:
         p = Queue(file).status()
         if not p:
             continue
-        if p['status'] == 'IN_PROGRESS':
-            kept.append({'task_id': p['id'], 'status': p['status']})
+        if p['status'] == 'IN_PROGRESS' and not force:
+            kept.append({'task_id': p['id'], 'status': p['status'], 'lease_until': p.get('lease_until')})
             continue
         _QUEUE_CACHE.pop(file, None)
         file.unlink()
         deleted.append({'task_id': p['id'], 'status': p['status']})
-    return {'deleted': deleted, 'kept': kept}
+    return {'deleted': deleted, 'kept': kept if not force else []}
 
 
 @mcp.tool()
