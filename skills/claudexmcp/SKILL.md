@@ -23,10 +23,11 @@ First give a one-line intro, e.g.:
 "Claudex MCP tracks your AI agent tasks through the dashboard. What would you like to do?"
 Then ask:
 
-1. **Mode** — always show ALL FOUR options, in this order, with these
+1. **Mode** — always show ALL FIVE options, in this order, with these
    descriptions (never omit any, even if it seems irrelevant):
    - **Wait / standby** — "Start the worker and wait for new instructions; leave the old one untouched"
    - **Run / resume** — "Continue the task that stopped halfway: work, commit, submit for review"
+   - **New link** — "Attach this new chat to the project as its worker (old worker chat stopped); the Codex reviewer chat stays untouched"
    - **Discard & wait** — "Delete the old instruction, then stand by for a new one"
    - **Stop** — "Shut down the worker & dashboard immediately"
 2. **Project** — the project path. If `$project` was given, confirm it; if this
@@ -34,6 +35,6 @@ Then ask:
 
 ## Step 2 — Execute
 Follow the chosen skill's full flow: `waitclaudexmcp`, `runclaudexmcp`,
-`discardclaudexmcp`, or `stopclaudexmcp`. In every state, end your reply by
+`linkclaudexmcp`, `discardclaudexmcp`, or `stopclaudexmcp`. In every state, end your reply by
 stating what happens next. Never invent tasks and never leave a task
 mid-flight without reporting its stage.
