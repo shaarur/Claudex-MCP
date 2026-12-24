@@ -1,7 +1,9 @@
 {
   "name": "claudex-mcp-tools",
   "description": "Claudex MCP operator skills: wait/standby, resume a stopped task, stop everything, and a mode-menu dispatcher for the Claudex MCP agent handoff server.",
-  "version": "1.0.0",
-  "author": {"name": "shaarur"},
+  "version": "1.4.17",
+  "author": {
+    "name": "shaarur"
+  },
   "homepage": "https://github.com/shaarur/Claudex-MCP"
 }

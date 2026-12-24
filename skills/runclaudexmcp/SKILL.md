@@ -20,9 +20,11 @@ Run `handoff_preflight` on `$project` (or the session's Git repo), then
 what stage it stopped (unclaimed / lease held / report submitted / FAIL).
 
 ## Step 2 — Confirm with the owner
-Ask: "Sambung task <title> dari stage <stage>?" Only proceed after a yes.
-If no unfinished instruction exists, say so and suggest `/waitclaudexmcp`
-instead — never invent a task.
+If several instructions stopped mid-run, list them numbered
+("1. <title> — <stage>", "2. …") and let the owner pick a number or a name.
+Then ask: "Resume '<title>' from stage <stage>?" and proceed only after a
+yes. If no unfinished instruction exists, say so and suggest
+`/waitclaudexmcp` instead — never invent a task.
 
 ## Step 3 — Recover
 - Lease expired / worker died → `recover_task` (owner must confirm the old

@@ -32,6 +32,14 @@ def main():
     major, minor, patch = previous
     path.write_text(f"{major}.{minor}.{patch + 1}\n", encoding="utf-8")
     subprocess.run(["git", "add", "--", "VERSION"], check=True)
+    # keep the plugin manifest in step with the repo version
+    plugin = Path(".claude-plugin/plugin.json")
+    if plugin.is_file():
+        import json
+        data = json.loads(plugin.read_text(encoding="utf-8"))
+        data["version"] = f"{major}.{minor}.{patch + 1}"
+        plugin.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", str(plugin)], check=True)
 
 
 if __name__ == "__main__":
