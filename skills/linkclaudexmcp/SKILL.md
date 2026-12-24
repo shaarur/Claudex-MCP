@@ -29,8 +29,14 @@ in the queue (in-progress tasks, leases, last verdict).
 - **Pending instruction exists?** Tell the owner and ask: work it now, or
   discard first (`/discardclaudexmcp`).
 
-## Step 3 — Standby
-Claim as worker if work is available, then `wait_for_instruction` with the
-last `instruction_id`. On the next instruction: work it, commit,
-`submit_report`, `wait_for_review`, and loop on FAIL until PASS,
-NEEDS_HUMAN, or an owner gate.
+## Step 3 — Standby (never stop on an empty queue)
+- **Task available** → claim it, work, commit, `submit_report`, `wait_for_review`.
+- **Queue empty / project unbound** → do NOT stop. Enter a polling standby:
+  check `list_tasks` (or `get_handoff_status` when a task exists) every
+  30–60s. Say "Standby — menunggu task dari planner..." and keep the loop
+  running. When a task appears (the planner/Codex published one), claim and
+  work it: commit, `submit_report`, `wait_for_review`, loop on FAIL until
+  PASS, NEEDS_HUMAN, or an owner gate.
+  shortcut: polling instead of server-side wait, because
+  `wait_for_instruction` needs an existing task; upgrade if the server gains
+  an idle wait.

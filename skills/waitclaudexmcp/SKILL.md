@@ -26,9 +26,12 @@ Run `handoff_preflight` on `$project` (or the session's Git repo). Then
 - **Another session holds the lease** → report it and stand by anyway; do
   not touch that task.
 
-## Step 3 — Standby
-Call `wait_for_instruction` (pass the last `instruction_id` if one exists).
-This is the idle state — no model calls while waiting.
+## Step 3 — Standby (never stop on an empty queue)
+- **Task available / instruction pending** → `wait_for_instruction` with the
+  last `instruction_id` (idle, no model calls while waiting).
+- **Queue empty / project unbound** → do NOT stop. Poll `list_tasks` every
+  30–60s and say "Standby — menunggu task dari planner...". When a task
+  appears, claim and work it.
 
 ## Step 4 — New instruction arrives
 Claim as worker and execute with normal tools against the instruction's
