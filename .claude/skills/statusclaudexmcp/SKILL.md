@@ -20,15 +20,19 @@ registration hint (`claudex-mcp` → `global_server.py`, stdio); nothing else.
 - Run `python service.py status` → dashboard running / pid / url.
 
 ## Step 2 — Report
-Answer in a short table or list:
+Answer in this exact compact format — human-readable times (HH:MM local +
+remaining), no raw epoch timestamps, no "Not checked / Risk" footnotes:
 
-| What | Value |
-|---|---|
-| Project / binding | … |
-| Active task & stage | … |
-| Worker lease | who, remaining TTL |
-| Last verdict | PASS / FAIL / — |
-| Dashboard | running on 127.0.0.1:8766 or stopped |
+```
+Claudex status — <project name>
+- Binding: <Plan Locked / Unbound> (<codex thread short id or —>)
+- Task: <task_id> — <status> — stage <stage>
+- Lease: <Worker/Reviewer> until <HH:MM> (<Xh Ym left>) or "none"
+- Last verdict: <PASS / FAIL / none>
+- Dashboard: running at 127.0.0.1:8766 / stopped
 
-End with one suggested next action (e.g. "resume is possible — say
+Next: <one suggested action>
+```
+
+End with that one suggested next action (e.g. "Resume is possible — say
 `/claudexmcp` and pick Run / resume"). Do not take any action.

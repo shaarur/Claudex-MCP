@@ -16,7 +16,19 @@ If Claudex MCP tools are not available in this session, stop and tell the
 owner how to register the server; do nothing else.
 
 ## Step 1 — Show what will go
-Run `list_tasks` on `$project` (or the session's Git repo) and list, numbered:
+Run `list_tasks` on `$project` (or the session's Git repo). Report in this
+exact compact format — human-readable lease times, no raw epochs, no
+"Not checked / Risk" footnotes:
+
+```
+Task board (N tasks):
+- <task_id> — <status> — lease: <Worker/Reviewer> until <HH:MM local> (<Xh Ym left>) [KEEP/DELETE]
+Result: <k> to delete, <m> kept.
+
+What happens next: <one line — e.g. "Choose Clean stale only or Force below; after delete I stand by for new tasks.">
+```
+
+Then classify, numbered:
 - **stale** — everything not IN_PROGRESS (INSTRUCTION_READY, STOPPED, PASSED,
   NEEDS_HUMAN)
 - **active** — IN_PROGRESS tasks with a live lease (these are the ones the
