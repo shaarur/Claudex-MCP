@@ -21,6 +21,11 @@ export function ReviewHistory({ tasks, onInspect }: ReviewHistoryProps) {
         <span className="text-xs text-muted">Recorded verdicts</span>
       </div>
 
+      {rows.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-line-strong bg-white/[0.015] px-4 py-3 text-xs text-muted">
+          No review verdicts yet — verdicts appear here after the first review.
+        </p>
+      ) : (
       <div className="max-h-[500px] overflow-x-auto overflow-y-auto">
         <table className="w-full min-w-[560px] border-collapse text-[12.5px]">
           <thead className="sticky top-0 z-10 bg-surface">
@@ -33,16 +38,7 @@ export function ReviewHistory({ tasks, onInspect }: ReviewHistoryProps) {
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="px-2.5 py-6">
-                  <div className="rounded-xl border border-dashed border-line-strong bg-white/[0.015] px-4 py-6 text-center text-sm text-muted">
-                    No review verdicts in the selected project.
-                  </div>
-                </td>
-              </tr>
-            ) : (
-              rows.map((r) => (
+            {rows.map((r) => (
                 <tr
                   key={r.key}
                   onClick={() => onInspect(r.task.id)}
@@ -83,11 +79,11 @@ export function ReviewHistory({ tasks, onInspect }: ReviewHistoryProps) {
                     {r.time}
                   </td>
                 </tr>
-              ))
-            )}
+              ))}
           </tbody>
         </table>
       </div>
+      )}
     </section>
   );
 }

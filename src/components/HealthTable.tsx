@@ -43,6 +43,9 @@ export function HealthTable({
   projectLabels,
 }: HealthTableProps) {
   const rows = filterAndSortHealthTasks(tasks, filter, search, sortKey, sortDir);
+  // hide delivery columns when nothing has real delivery data — "Unknown" noise
+  const showDelivery = tasks.some((t) => t.delivery !== 'UNKNOWN' || t.attempts !== '—');
+  const columns = showDelivery ? COLUMNS : COLUMNS.filter((c) => c.key !== 'delivery' && c.key !== 'attempts');
 
   return (
     <section
@@ -151,7 +154,7 @@ export function HealthTable({
         <table className="w-full min-w-[640px] border-collapse text-[12.5px]">
           <thead>
             <tr className="border-b border-line">
-              {COLUMNS.map((col) => {
+              {columns.map((col) => {
                 const sorted = sortKey === col.key;
                 const ariaSort = sorted
                   ? sortDir === 'asc'
@@ -192,7 +195,7 @@ export function HealthTable({
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-3 py-6">
+                <td colSpan={columns.length} className="px-3 py-6">
                   <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-line-strong bg-white/[0.015] px-4 py-8 text-center">
                     <p className="text-sm text-muted">
                       {tasks.length === 0
@@ -289,16 +292,20 @@ export function HealthTable({
                       )}
                     </td>
 
-                    <td className="px-3 py-3 align-top">
-                      <DeliveryText state={t.delivery} />
-                    </td>
+                    {showDelivery && (
+                      <>
+                        <td className="px-3 py-3 align-top">
+                          <DeliveryText state={t.delivery} />
+                        </td>
 
-                    <td className="px-3 py-3 align-top font-mono text-[12px] text-ink-soft tabular-nums">
-                      <div>{t.attempts}</div>
-                      <span className="mt-0.5 block font-sans text-[11.5px] text-muted">
-                        {t.deliveryNote}
-                      </span>
-                    </td>
+                        <td className="px-3 py-3 align-top font-mono text-[12px] text-ink-soft tabular-nums">
+                          <div>{t.attempts}</div>
+                          <span className="mt-0.5 block font-sans text-[11.5px] text-muted">
+                            {t.deliveryNote}
+                          </span>
+                        </td>
+                      </>
+                    )}
                   </tr>
                 );
               })

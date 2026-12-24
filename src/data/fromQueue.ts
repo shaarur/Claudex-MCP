@@ -426,7 +426,7 @@ export function mapQueuePayload(
           ? `${t.deliveryAttempts} / ${t.deliveryMaxAttempts}`
           : String(t.deliveryAttempts)
         : '—';
-    const deliveryNote = t.deliveryNote?.trim() || `Outbox: ${rawDelivery}`;
+    const deliveryNote = t.deliveryNote?.trim() || (rawDelivery !== 'unknown' ? `Outbox: ${rawDelivery}` : '');
 
     const criteria: TaskCriterion[] = (t.criteria ?? [])
       .filter((c) => c && typeof c.text === 'string' && c.text.trim())
@@ -486,7 +486,7 @@ export function mapQueuePayload(
       add: typeof t.add === 'number' ? t.add : 0,
       del: typeof t.del === 'number' ? t.del : 0,
       planLabel: t.planLabel?.trim() || 'Unbound',
-      summary: t.summary?.trim() || 'No task summary recorded in queue.',
+      summary: t.summary?.trim() || '',
       approval,
       criteria,
       diffSnippet,
@@ -504,7 +504,9 @@ export function mapQueuePayload(
     };
   });
 
-  const events: ActivityEvent[] = (payload.events ?? []).map((ev) => {
+  const events: ActivityEvent[] = (payload.events ?? [])
+    .filter((ev) => Boolean(ev.taskId)) // drop task-less rows ("—") that read as noise
+    .map((ev) => {
     const actor = normalizeActor(ev.actor);
     const projectKey = ev.projectKey || 'unknown';
     ensureProjectLabel(projectKey);

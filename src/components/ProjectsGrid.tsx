@@ -79,12 +79,16 @@ export function ProjectsGrid({
               </div>
 
               <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11px] text-muted">
-                <span>
-                  branch: <strong className="text-ink-soft">{project.branch}</strong>
-                </span>
-                <span>
-                  HEAD: <strong className="text-ink-soft">{project.head}</strong>
-                </span>
+                {project.branch !== 'unknown' && (
+                  <span>
+                    branch: <strong className="text-ink-soft">{project.branch}</strong>
+                  </span>
+                )}
+                {project.head !== '—' && (
+                  <span>
+                    HEAD: <strong className="text-ink-soft">{project.head}</strong>
+                  </span>
+                )}
                 <span>
                   criteria: <strong className="text-ink-soft">{project.criteriaLocked}</strong>
                 </span>
