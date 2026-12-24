@@ -189,7 +189,10 @@ class BlockingWaitTests(unittest.TestCase):
                 g.create_task(str(root), 'phase', 'Implement example', ['Works'])
                 _, q = g.queue_for(str(root), 'phase')
                 worker = q.claim('worker', 'test')
-                q.block('Waiting on the owner')
+                # NEEDS_HUMAN now only exists as a legacy state; inject it directly.
+                with q.transaction() as (db, phase):
+                    phase.update(status='NEEDS_HUMAN')
+                    q.save(db, phase, 'Legacy human gate')
                 self.assertEqual(q.status()['status'], 'NEEDS_HUMAN')
                 # Default (non-standby): the worker is told immediately so it can report to the owner.
                 view = asyncio.run(g.wait_for_instruction(str(root), 'phase', worker.get('instruction_id', '')))

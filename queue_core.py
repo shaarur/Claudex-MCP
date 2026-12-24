@@ -387,14 +387,6 @@ class Queue:
             self.clear_lease(p)
             return self.save(db, p, 'Evidence attached for visual review; coding retry count unchanged')
 
-    def block(self, reason):
-        with self.transaction() as (db, p):
-            if p and p['status'] not in ('PASSED', 'AWAITING_HUMAN_APPROVAL', 'NEEDS_HUMAN'):
-                p['status'] = 'NEEDS_HUMAN'
-                self.clear_lease(p)
-                return self.save(db, p, reason[:500])
-            return self.public(p)
-
     def human_decision(self, approve, note):
         with self.transaction() as (db, p):
             if not p or p['status'] != 'AWAITING_HUMAN_APPROVAL' or not note.strip():
