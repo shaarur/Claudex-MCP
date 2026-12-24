@@ -118,6 +118,18 @@ stray from that loop get FAIL verdicts and rework, like any worker.
 - Notifications go to the bound Codex thread via the `codex` CLI; ambiguous
   bindings are refused, never guessed.
 
+## Operator skills (Claude Code plugin)
+
+Install the bundled skills into Claude Code:
+
+```text
+/plugin marketplace add shaarur/Claudex-MCP
+/plugin install claudex-mcp-tools@claudex-mcp
+```
+
+Gives you `/claudexmcp` (asks which mode: wait / resume / stop) plus
+`/waitclaudexmcp`, `/runclaudexmcp` and `/stopclaudexmcp`.
+
 ## Docs
 
 - `CLAUDEX-HANDOVER.md` — architecture, code map, validation, operating boundaries.

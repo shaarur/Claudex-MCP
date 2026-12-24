@@ -1,0 +1,11 @@
+{
+  "name": "claudex-mcp",
+  "owner": {"name": "shaarur", "url": "https://github.com/shaarur/Claudex-MCP"},
+  "plugins": [
+    {
+      "name": "claudex-mcp-tools",
+      "source": "./",
+      "description": "Operator skills for the Claudex MCP agent handoff server: mode-menu dispatcher, wait/standby, resume stopped task, stop everything."
+    }
+  ]
+}
