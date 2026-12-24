@@ -16,7 +16,10 @@ register the server (`claudex-mcp` → `global_server.py`, stdio) in the MCP
 config and reload. Do not attempt anything else.
 
 ## Step 1 — Ask before acting
-Use AskUserQuestion. First give a one-line intro, e.g.:
+Use AskUserQuestion so the modes appear as clickable chips; also number them
+in the question text ("1. Run / resume …") and accept a bare number (1–4) or
+the mode name as the answer, so clients without the chip UI still work.
+First give a one-line intro, e.g.:
 "Claudex MCP tracks your AI agent tasks through the dashboard. What would you like to do?"
 Then ask:
 
