@@ -2,3 +2,4 @@ __pycache__/
 trials/
 project-state/
 node_modules/
+.deep-audit/
