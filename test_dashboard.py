@@ -1,4 +1,5 @@
 import http.client
+import hashlib
 import json
 import tempfile
 import threading
@@ -74,8 +75,15 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(project['planTitle'], 'Claudex Mcp self-maintenance')
         self.assertEqual(project['bindingCode'], 'abcdef1234567890'[:16])
 
+    def test_project_name_uses_registered_git_folder(self):
+        (self.folder / 'project.json').write_text(json.dumps({'root': 'C:/work/Meko'}), encoding='utf-8')
+        self.assertEqual(self.snapshot()['projects'][0]['projectName'], 'Meko')
+
     def test_lease_token_is_never_exposed(self):
         w = self.q.claim('worker', 'cc-test')
+        task = self.snapshot()['tasks'][0]
+        self.assertEqual(task['leaseHolder'], 'cc-test')
+        self.assertEqual(task['lastHeartbeatAt'], '1000.0')
         text = json.dumps(self.snapshot())
         self.assertNotIn(w['lease_token'], text)
         self.assertNotIn('lease_token', text)
@@ -163,6 +171,45 @@ class DashboardTests(unittest.TestCase):
         port, _ = self.serve()
         for method in ('POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'):
             self.assertEqual(self.get(port, '/api/queue', method=method)[0], 405, method)
+
+    def test_owner_decision_requires_same_origin_token_and_current_question(self):
+        project = 'a' * 64
+        task = 'MEKO-PHASE-1-A7K2'
+        folder = self.state / project
+        folder.mkdir()
+        (folder / 'codex-binding.json').write_text(json.dumps({
+            'project_plan': 'Keep payment flow simple', 'plan_version': 1}), encoding='utf-8')
+        queue = Queue(folder / (hashlib.sha256(task.encode()).hexdigest() + '.db'))
+        queue.create(task, 'Choose provider', ['Owner decides'])
+        pending = queue.request_approval('Keep current payment provider?')
+        request_id = pending['approval_request_id']
+        port, _ = self.serve()
+        session = json.loads(self.get(port, '/api/owner-session')[1])['csrf']
+        payload = json.dumps({'project': project, 'task': task, 'requestId': request_id,
+                              'choice': 'approve', 'note': 'Keep the existing provider'})
+
+        def post(origin, csrf, request_body=payload):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            self.addCleanup(conn.close)
+            conn.request('POST', '/api/owner-decision', body=request_body,
+                         headers={'Host': f'127.0.0.1:{port}', 'Origin': origin,
+                                  'X-Claudex-CSRF': csrf, 'Content-Type': 'application/json'})
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+
+        self.assertEqual(post('http://evil.example', session)[0], 403)
+        self.assertEqual(post(f'http://127.0.0.1:{port}', 'wrong')[0], 403)
+        stale = payload.replace(request_id, '0' * 32)
+        self.assertEqual(post(f'http://127.0.0.1:{port}', session, stale)[0], 409)
+        self.assertEqual(queue.status()['status'], 'AWAITING_HUMAN_APPROVAL')
+        status, result = post(f'http://127.0.0.1:{port}', session)
+        self.assertEqual((status, result['status']), (200, 'INSTRUCTION_READY'))
+        self.assertTrue(result['planRecorded'])
+        self.assertEqual(queue.status()['owner_decision']['note'], 'Keep the existing provider')
+        self.assertEqual(post(f'http://127.0.0.1:{port}', session)[0], 200)
+        binding = json.loads((folder / 'codex-binding.json').read_text(encoding='utf-8'))
+        self.assertEqual(binding['plan_version'], 2)
+        self.assertIn('Keep the existing provider', binding['project_plan'])
 
     def register_repo(self):
         import subprocess

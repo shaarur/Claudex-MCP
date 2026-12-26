@@ -16,7 +16,7 @@ registration hint (`claudex-mcp` → `global_server.py`, stdio); nothing else.
 ## Step 1 — Collect
 - `handoff_preflight` on `$project` (or the session's Git repo) → Git state,
   baseline, binding.
-- `get_handoff_status` → task stage, lease holder, verdicts.
+- `list_tasks` first; for a selected task call `get_handoff_status` with its `task_id` → task stage, lease holder, verdicts. If there is no task, report an empty queue.
 - Run `python service.py status` → dashboard running / pid / url.
 
 ## Step 2 — Report

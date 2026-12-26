@@ -16,11 +16,11 @@ owner how to register the server; do nothing else.
 
 ## Step 1 — Preflight
 Run `handoff_preflight` on `$project` (or the session's Git repo), then
-`get_handoff_status`. Report in one sentence what will be discarded:
+`list_tasks` and `get_handoff_status` with the selected `task_id`. Report in one sentence what will be discarded:
 "<title> at stage <stage>".
 
 ## Step 2 — Confirm
-Use AskUserQuestion (chips; numbered fallback) — e.g. options:
+Use AskUserQuestion, an equivalent interactive question tool, or numbered chat choices — e.g. options:
 1. **Yes, delete & stand by** — "Task and its history are permanently deleted"
 2. **No, keep it** — "Leave the task untouched; I stand by as-is"
 Proceed with delete only after a yes. If there is no pending instruction,

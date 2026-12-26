@@ -1,50 +1,28 @@
 ---
 name: claudexmcp
-description: Claudex MCP control — asks which mode to run (wait/standby, resume a stopped task, or stop everything) before doing anything. Use when the owner mentions Claudex MCP in any way (run, start, standby, continue, resume, stop).
+description: State-aware Claudex MCP entry point for a coding worker. Inspect the project first, then work, resume, wait, report status, or stop. Use when the owner asks to start or manage Claudex.
 arguments:
   - project
 ---
 
 # Claudex MCP
 
-Entry point. Never act before confirming with the owner.
+Use the Git root of `$project` or the current project. Check `handoff_preflight`, then `list_tasks`; use `get_handoff_status` only with a selected `task_id`. Read `get_project_context` before working. Do not change the reviewer binding from a worker chat.
 
-## Step 0 — Guard
-If Claudex MCP tools (`handoff_preflight`, `claim_task`, `wait_for_instruction`,
-`submit_report`) are NOT available in this session: stop and tell the owner to
-register the server (`claudex-mcp` → `global_server.py`, stdio) in the MCP
-config and reload. Do not attempt anything else.
+Explain the current state in one sentence and offer only relevant actions. If the owner explicitly asked to start, resume, check status, or stop, carry out that action without asking for a redundant mode choice.
 
-## Step 1 — Ask before acting
-Use AskUserQuestion so the modes appear as clickable chips; also number them
-in the question text ("1. Run / resume …") and accept a bare number (1–4) or
-the mode name as the answer, so clients without the chip UI still work.
-First give a one-line intro, e.g.:
-"Claudex MCP tracks your AI agent tasks through the dashboard. What would you like to do?"
-Then ask:
+- No claimable task: stand by with `wait_for_task`; after timeout call it again. A waiting turn must not end with a final answer.
+- One ready task: claim as worker, inspect existing Git state, work against its frozen criteria, commit, call `report_preflight`, then `submit_report` and `wait_for_review`.
+- During a long coding step, call `heartbeat` at milestones (about every 10 minutes) with the active lease token. The dashboard shows the last signal, not guaranteed process liveness.
+- Several ready tasks: present their short IDs, titles and statuses; ask which to work first.
+- Report waiting for review: call `wait_for_review`; do not repeat the coding work.
+- FAIL: follow the scoped `next_prompt`, submit a new report, and wait for review.
+- PASS: report completion, then return to `wait_for_task` standby.
+- Owner gate or unclear change of scope: ask the owner and wait for an actual answer.
+- Expired worker lease: do not take over until the owner confirms the old worker stopped; then call `recover_task` and inspect Git state.
+- Explicit stop: follow `stopclaudexmcp`.
+- Delete request: follow `deletetaskclaudexmcp`.
 
-1. **Mode** — always show ALL FIVE options, in this order, with these
-   descriptions (never omit any, even if it seems irrelevant):
-   - **Wait / standby** — "Start the worker and wait for new instructions; leave the old one untouched"
-   - **Run / resume** — "Continue the task that stopped halfway: work, commit, submit for review"
-   - **New link** — "Attach this new chat to the project as its worker (old worker chat stopped); the Codex reviewer chat stays untouched"
-   - **Discard & wait** — "Delete the old instruction, then stand by for a new one"
-   - **Stop** — "Shut down the worker & dashboard immediately"
-2. **Project** — the project path. If `$project` was given, confirm it; if this
-   session's cwd is the right Git repo, offer it as the default; otherwise ask.
+Use `AskUserQuestion` if available, otherwise an equivalent interactive question tool, otherwise numbered chat choices. Never treat silence as confirmation. Technical status, lease and IDs belong in optional details; lead with the owner's instruction and project name.
 
-## Step 2 — Execute
-Follow the chosen skill's full flow: `waitclaudexmcp`, `runclaudexmcp`,
-`linkclaudexmcp`, `discardclaudexmcp`, `cleantasksclaudexmcp`, or
-`stopclaudexmcp`.
-
-## Turn-end rules (prevent silent session death)
-The turn may ONLY end when:
-- the owner chose **Stop** (stopclaudexmcp), or
-- a step genuinely needs owner input (confirmation question asked, or
-  NEEDS_HUMAN reached), or
-- the owner invoked `/statusclaudexmcp` (one-shot report by design).
-Everything else — standby, waiting for a task, post-PASS idle — stays inside
-the turn via the `wait_for_task` loop (see waitclaudexmcp Step 3). Never end
-a turn with just a status message like "waiting for the planner..." — that
-kills the session.
+The MCP queue survives session interruption. A skill cannot keep a client process alive after its host exits; on restart, read queue and Git state before resuming.

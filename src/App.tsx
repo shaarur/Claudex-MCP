@@ -59,12 +59,16 @@ export default function App() {
   const [updatedTs, setUpdatedTs] = useState<string>('—');
 
   const [activeSection, setActiveSection] = useState<string>('overview');
+  const [showDetails, setShowDetails] = useState(false);
+  const [viewMode, setViewMode] = useState<'simple' | 'advanced'>(() =>
+    window.localStorage.getItem('claudex-view-mode') === 'advanced' ? 'advanced' : 'simple');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState<string>(__APP_VERSION__);
+  const appVersion = __APP_VERSION__;
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  useEffect(() => { window.localStorage.setItem('claudex-view-mode', viewMode); }, [viewMode]);
   const toastCounter = useRef(0);
   const fetchInFlight = useRef(false);
   const interactionTimer = useRef<number | null>(null);
@@ -169,7 +173,6 @@ export default function App() {
           throw new Error(`HTTP ${res.status}`);
         }
         const payload = (await res.json()) as QueueApiPayload;
-        if (payload.version) setAppVersion(payload.version);
         const mapped = mapQueuePayload(payload, Date.now());
         setProjects(mapped.projects);
         setTasks(mapped.tasks);
@@ -208,6 +211,29 @@ export default function App() {
     },
     [pushToast],
   );
+
+  const sendOwnerDecision = useCallback(async (task: TaskRecord, approve: boolean, note: string) => {
+    const dashboardToken = localStorage.getItem('claudexToken');
+    const auth: Record<string, string> = dashboardToken ? { 'X-Dashboard-Token': dashboardToken } : {};
+    const sessionResponse = await fetch('/api/owner-session', { headers: auth, cache: 'no-store' });
+    if (!sessionResponse.ok) throw new Error('Could not open the owner decision session.');
+    const session = await sessionResponse.json() as { csrf?: string };
+    if (!session.csrf || !task.approval?.requestId) throw new Error('This question needs a refresh.');
+    const response = await fetch('/api/owner-decision', {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json', 'X-Claudex-CSRF': session.csrf },
+      body: JSON.stringify({ project: task.project, task: task.id, requestId: task.approval.requestId,
+        choice: approve ? 'approve' : 'reject', note }),
+    });
+    if (!response.ok) {
+      const result = await response.json() as { error?: string };
+      throw new Error(result.error || 'Could not save the decision.');
+    }
+    const saved = await response.json() as { planRecorded?: boolean };
+    pushToast(saved.planRecorded === false ? 'Decision saved to task; project plan needs syncing'
+      : approve ? 'Owner approved this request' : 'Owner rejected this request');
+    await fetchQueueSnapshot(false);
+  }, [fetchQueueSnapshot, pushToast]);
 
   // Initial load from /api/queue
   useEffect(() => {
@@ -326,7 +352,8 @@ export default function App() {
 
   const jumpToSection = useCallback((sectionId: string) => {
     setActiveSection(sectionId);
-    document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+    if (!['overview', 'projects'].includes(sectionId)) setShowDetails(true);
+    window.setTimeout(() => document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' }), 0);
   }, []);
 
   const handleFilterJump = useCallback(
@@ -426,47 +453,29 @@ export default function App() {
         />
 
         <main className="mx-auto flex w-full max-w-[1500px] min-w-0 flex-col gap-5 px-4 pb-24 pt-6 sm:px-6 md:pb-14 lg:px-7">
-          {/* Page Header */}
-          <div
-            id="overview"
-            className="scroll-mt-20 flex flex-wrap items-end justify-between gap-4 pb-1"
-          >
+          <div id="overview" className="scroll-mt-20 flex flex-wrap items-end justify-between gap-4 pb-1">
             <div>
-              <h1 className="text-[28px] font-bold leading-tight tracking-[-0.015em] sm:text-[32px]">
+              <h1 className="text-[28px] font-bold leading-tight sm:text-[32px]">
                 <span className="mr-0.5 text-mint">Claudex</span> Dashboard
               </h1>
-              <p className="mt-1.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.11em] text-muted">
-                <span>Overview</span>
-                <span aria-hidden="true" className="opacity-45">›</span>
-                <span>Tasks</span>
-                <span aria-hidden="true" className="opacity-45">›</span>
-                <span>Projects</span>
-                {scope !== 'ALL' && (
-                  <>
-                    <span aria-hidden="true" className="opacity-45">›</span>
-                    <span className="font-mono normal-case tracking-normal text-mint">
-                      {projectLabels[scope] ?? scope}
-                    </span>
-                  </>
-                )}
-              </p>
+              <p className="mt-1 text-xs text-muted">Live project progress</p>
             </div>
+            <div className="font-mono text-[11.5px] text-muted tabular-nums">
+              Updated: <strong className="text-ink-soft">{updatedTs}</strong>
+              {autoRefreshPaused && <span> · Refresh paused</span>}
+            </div>
+          </div>
 
-            <div className="flex flex-col items-start gap-1.5 sm:items-end">
-              <div className="text-xs font-medium text-ink-soft">
-                Worker:{' '}
-                <span className="font-mono text-cyan">
-                  {metrics.workerLeases > 0 ? 'Active' : 'Idle'}
-                </span>{' '}
-                <span aria-hidden="true" className="mx-1.5 text-muted/50">·</span>{' '}
-                Reviewer: <span className="font-mono text-[#c4b5fd]">Read-only</span>
-              </div>
-              <div className="font-mono text-[11.5px] text-muted tabular-nums">
-                Updated: <strong className="text-ink-soft">{updatedTs}</strong>
-                <span className="hidden sm:inline">
-                  {' '}· {autoRefreshPaused ? 'Refresh paused' : 'Read-only view'}
-                </span>
-              </div>
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3">
+            <span className="text-xs text-ink-soft">Dashboard view</span>
+            <div role="group" aria-label="Dashboard detail level" className="inline-flex rounded-lg border border-line-strong bg-bg p-1">
+              {(['simple', 'advanced'] as const).map((mode) => (
+                <button key={mode} type="button" aria-pressed={viewMode === mode}
+                  onClick={() => setViewMode(mode)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint ${viewMode === mode ? 'bg-mint/15 text-mint' : 'text-muted hover:text-ink'}`}>
+                  {mode}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -493,67 +502,85 @@ export default function App() {
             </div>
           )}
 
+          {pendingApprovals.length > 0 && <section aria-label="Owner decisions needed"
+            className="rounded-xl border border-amber/40 bg-amber/10 px-4 py-3 text-sm text-ink">
+            <strong>{pendingApprovals.length} decision{pendingApprovals.length === 1 ? '' : 's'} needed from you</strong>
+            <div className="mt-2 flex flex-wrap gap-2">{pendingApprovals.map((task) =>
+              <button key={task.id} type="button" onClick={() => jumpToSection('approvals')}
+                className="rounded-lg border border-amber/35 px-3 py-1.5 text-left text-xs text-amber hover:bg-amber/10">
+                {task.title}
+              </button>)}</div>
+          </section>}
+
           <OverviewSection
             metrics={metrics}
+            advanced={viewMode === 'advanced'}
             onJumpSection={jumpToSection}
             onFilterJump={handleFilterJump}
           />
-
-          <AnalyticsSection
-            tasks={scopedTaskList}
-            range={range}
-            onRangeChange={setRange}
-            showPassSeries={showPassSeries}
-            onTogglePassSeries={() => setShowPassSeries((prev) => !prev)}
-            onFilterByStatus={handleFilterJump}
-          />
-
-          <ApprovalsSection
-            approvals={pendingApprovals}
-            onInspect={setSelectedTaskId}
-            onCopy={copyToClipboard}
-          />
-
-          <HealthTable
-            tasks={scopedTaskList}
-            filter={healthFilter}
-            onFilterChange={(next) => {
-              markInteracting();
-              setHealthFilter(next);
-            }}
-            search={healthSearch}
-            onSearchChange={(next) => {
-              markInteracting();
-              setHealthSearch(next);
-            }}
-            sortKey={sortKey}
-            sortDir={sortDir}
-            onSortChange={handleSortChange}
-            onInspect={setSelectedTaskId}
-            projectLabels={projectLabels}
-          />
-
-          <div className="grid grid-cols-1 gap-5 min-w-0 xl:grid-cols-2">
-            <ActivityTimeline
-              events={scopedEventList}
-              actorFilter={actorFilter}
-              onActorFilterChange={setActorFilter}
-              onInspect={setSelectedTaskId}
-            />
-            <ReviewHistory tasks={scopedTaskList} onInspect={setSelectedTaskId} />
-          </div>
 
           <ProjectsGrid
             projects={projects}
             allTasks={tasks}
             activeScope={scope}
-            onToggleScope={handleToggleRepoScope}
+            onToggleScope={(repoId) => {
+              handleToggleRepoScope(repoId);
+              jumpToSection('health');
+            }}
             onInspect={setSelectedTaskId}
           />
 
+          {pendingApprovals.length > 0 && (
+            <ApprovalsSection approvals={pendingApprovals} onInspect={setSelectedTaskId} onDecision={sendOwnerDecision} />
+          )}
+
+          {viewMode === 'advanced' && <section id="details" className="scroll-mt-20">
+            <button
+              type="button"
+              aria-expanded={showDetails}
+              onClick={() => setShowDetails((open) => !open)}
+              className="flex w-full items-center justify-between rounded-2xl border border-line-strong bg-surface px-5 py-4 text-left text-sm font-semibold text-ink hover:border-line-teal"
+            >
+              <span>More details</span>
+              <span className="text-xs font-normal text-muted">{showDetails ? 'Hide' : 'Show'} tasks, reviews and activity</span>
+            </button>
+            {showDetails && (
+              <div className="mt-5 flex flex-col gap-5">
+                <AnalyticsSection
+                  tasks={scopedTaskList}
+                  range={range}
+                  onRangeChange={setRange}
+                  showPassSeries={showPassSeries}
+                  onTogglePassSeries={() => setShowPassSeries((prev) => !prev)}
+                  onFilterByStatus={handleFilterJump}
+                />
+                <HealthTable
+                  tasks={scopedTaskList}
+                  filter={healthFilter}
+                  onFilterChange={setHealthFilter}
+                  search={healthSearch}
+                  onSearchChange={setHealthSearch}
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  onSortChange={handleSortChange}
+                  onInspect={setSelectedTaskId}
+                  projectLabels={projectLabels}
+                />
+                <div className="grid grid-cols-1 gap-5 min-w-0 xl:grid-cols-2">
+                  <ActivityTimeline
+                    events={scopedEventList}
+                    actorFilter={actorFilter}
+                    onActorFilterChange={setActorFilter}
+                    onInspect={setSelectedTaskId}
+                  />
+                  <ReviewHistory tasks={scopedTaskList} onInspect={setSelectedTaskId} />
+                </div>
+              </div>
+            )}
+          </section>}
+
           <footer className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 text-[11.5px] text-muted">
-            <span>Claudex Operations Console · Read-only view of your active projects and tasks.</span>
-            <span className="font-mono">Approve changes via CLI</span>
+            <span>Claudex Operations Console · Live project status and owner decisions.</span>
           </footer>
         </main>
       </div>
@@ -569,6 +596,7 @@ export default function App() {
 
       <InspectorDrawer
         task={selectedTask}
+        advanced={viewMode === 'advanced'}
         onClose={() => setSelectedTaskId(null)}
         onCopy={copyToClipboard}
       />

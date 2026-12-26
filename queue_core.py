@@ -257,11 +257,11 @@ class Queue:
                 p['recovery_count'] += 1
                 # A writer must be stopped by the controller before a human resumes it.
                 p['status'] = ('READY_FOR_REVIEW' if p['status'] == 'IN_REVIEW'
-                               and p['recovery_count'] <= 2 else 'INSTRUCTION_READY')
-                if p['status'] == 'INSTRUCTION_READY':
+                               and p['recovery_count'] <= 2 else 'NEEDS_HUMAN')
+                if p['status'] == 'NEEDS_HUMAN':
                     p['next_prompt'] = ('Inspect the existing work and Git state before continuing. '
                                         'Do not overwrite existing changes. The previous run ended '
-                                        'unexpectedly; fix and resubmit for Codex review.')
+                                        'unexpectedly; fix and resubmit for review.')
                     self.new_instruction(p)
                 p['expired_state'] = expired_state
                 if p['status'] == 'READY_FOR_REVIEW':
@@ -288,7 +288,8 @@ class Queue:
                 return None
             p.pop('expired_state', None)
             p.update(status=after, lease_owner=owner, lease_token=uuid.uuid4().hex,
-                     lease_until=self.clock() + (14400 if role == 'worker' else 300))
+                     lease_until=self.clock() + (14400 if role == 'worker' else 300),
+                     last_heartbeat_at=self.clock())
             if role == 'reviewer':
                 p['fetched_images'] = []
                 self.notification_ack(db, p.get('report_id'), 'acknowledged')
@@ -299,6 +300,7 @@ class Queue:
         with self.transaction() as (db, p):
             self.check(p, token)
             p['lease_until'] = self.clock() + (14400 if p['status'] == 'IN_PROGRESS' else 300)
+            p['last_heartbeat_at'] = self.clock()
             db.execute('UPDATE phase SET data=? WHERE id=1', (json.dumps(p),))
 
     def with_lease(self, token, state, action):
@@ -373,16 +375,21 @@ class Queue:
                     required.update(i['path'] for i in p['report'].get('images', []))
                 if required - set(p.get('fetched_images', [])):
                     raise QueueError('Fetch required report images before PASS')
-                p['status'] = 'AWAITING_HUMAN_APPROVAL' if p['report'].get('protected') else 'PASSED'
+                if p['report'].get('protected'):
+                    p.update(status='AWAITING_HUMAN_APPROVAL',
+                             approval_reason='Protected changes require owner approval',
+                             approval_resume_state='PASSED', approval_request_id=uuid.uuid4().hex)
+                else:
+                    p['status'] = 'PASSED'
                 self.clear_lease(p)
             elif verdict == 'FAIL':
                 if not next_prompt.strip():
                     raise QueueError('FAIL requires a concrete repair instruction')
                 self.bounce(p, next_prompt[:4000])
             else:
-                # Every decision comes from the Codex review: a blocked report goes back
+                # A blocked review report goes back
                 # to the worker for another round instead of parking in NEEDS_HUMAN.
-                self.bounce(p, (next_prompt or 'Codex review blocked this report; address the review notes and resubmit for review.')[:4000])
+                self.bounce(p, (next_prompt or 'Review blocked this report; address the review notes and resubmit for review.')[:4000])
             p['review'] = dict(verdict=verdict, evidence=evidence, next_prompt=next_prompt)
             self.notification_ack(db, report_id, 'completed')
             response = self.save(db, p, 'Review: ' + verdict)
@@ -404,12 +411,16 @@ class Queue:
             self.clear_lease(p)
             return self.save(db, p, 'Evidence attached for visual review; coding retry count unchanged')
 
-    def human_decision(self, approve, note):
+    def human_decision(self, approve, note, expected_request_id=None):
         with self.transaction() as (db, p):
             if not p or p['status'] != 'AWAITING_HUMAN_APPROVAL' or not note.strip():
                 raise QueueError('No pending human approval, or missing note')
+            if expected_request_id is not None and p.get('approval_request_id') != expected_request_id:
+                raise QueueError('Owner question changed; refresh before answering')
             resume = p.pop('approval_resume_state', 'PASSED')
             p['status'] = resume if approve else 'NEEDS_HUMAN'
+            p['owner_decision'] = {'approved': bool(approve), 'note': note[:2000],
+                                   'request_id': p.get('approval_request_id'), 'at': self.clock()}
             return self.save(db, p, 'Human decision: ' + note[:500])
 
     def request_approval(self, reason):
@@ -419,8 +430,18 @@ class Queue:
             if not p or p['status'] != 'INSTRUCTION_READY':
                 raise QueueError('Owner approval can be requested before a worker claims the task')
             p.update(status='AWAITING_HUMAN_APPROVAL', approval_resume_state='INSTRUCTION_READY',
-                     approval_reason=reason[:2000])
+                     approval_reason=reason[:2000], approval_request_id=uuid.uuid4().hex)
             return self.save(db, p, 'Owner approval requested')
+
+    def reviewer_request_approval(self, token, reason):
+        if not reason.strip():
+            raise QueueError('Explain the owner decision needed')
+        with self.transaction() as (db, p):
+            self.check(p, token, 'IN_REVIEW')
+            p.update(status='AWAITING_HUMAN_APPROVAL', approval_resume_state='READY_FOR_REVIEW',
+                     approval_reason=reason[:2000], approval_request_id=uuid.uuid4().hex)
+            self.clear_lease(p)
+            return self.save(db, p, 'Reviewer requested owner decision')
 
     def resume_stopped_worker(self, note):
         if not note.strip():

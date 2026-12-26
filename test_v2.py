@@ -109,7 +109,8 @@ class V2Tests(unittest.TestCase):
             self.assertEqual(q.human_decision(True, 'Owner approved')['status'], 'INSTRUCTION_READY')
             q.claim('worker', 'worker')
             now[0] += 14401
-            self.assertEqual(q.recover()['status'], 'INSTRUCTION_READY')
+            self.assertEqual(q.recover()['status'], 'NEEDS_HUMAN')
+            self.assertEqual(q.resume_stopped_worker('Owner confirmed old worker stopped')['status'], 'INSTRUCTION_READY')
 
     def test_visual_pass_requires_image_retrieval(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,48 +1,23 @@
 ---
 name: cleantasksclaudexmcp
-description: Bulk-delete stale/unclaimed Claudex MCP tasks in a project — optionally including IN_PROGRESS ones with active leases (force). Use when the owner asks to clean the queue, delete all old/unclaimed tasks, force-delete everything, or reset the task board.
+description: Show Claudex tasks and help the owner remove selected completed or idle tasks.
 arguments:
   - project
 ---
 
-# Clean Tasks Claudex MCP
+# Clean Claudex tasks
 
-Wipe the task board — either everything except active work (default), or
-absolutely everything with `force` (including IN_PROGRESS tasks with live
-leases — use when the owner says the active task is itself the problem).
+Check `handoff_preflight`, then call `list_tasks` for the project's Git root.
+Show the short ID, owner-facing instruction and status for each task. Ask the
+owner which specific IDs to delete. Use `AskUserQuestion` when available, an
+equivalent question tool, or numbered chat choices. Do not infer a selection
+from silence.
 
-## Step 0 — Guard
-If Claudex MCP tools are not available in this session, stop and tell the
-owner how to register the server; do nothing else.
+Repeat the selected IDs and explain that their queue records and review history
+will be deleted; Git commits and project files remain. Require explicit owner
+confirmation for those IDs. An active `IN_PROGRESS` or `IN_REVIEW` task must not
+be deleted. Ask the owner to stop its agent and wait for the lease to clear.
 
-## Step 1 — Show what will go
-Run `list_tasks` on `$project` (or the session's Git repo). Report in this
-exact compact format — human-readable lease times, no raw epochs, no
-"Not checked / Risk" footnotes:
-
-```
-Task board (N tasks):
-- <task_id> — <status> — lease: <Worker/Reviewer> until <HH:MM local> (<Xh Ym left>) [KEEP/DELETE]
-Result: <k> to delete, <m> kept.
-
-What happens next: <one line — e.g. "Choose Clean stale only or Force below; after delete I stand by for new tasks.">
-```
-
-Then classify, numbered:
-- **stale** — everything not IN_PROGRESS (INSTRUCTION_READY, STOPPED, PASSED,
-  NEEDS_HUMAN)
-- **active** — IN_PROGRESS tasks with a live lease (these are the ones the
-  owner may consider "the problem": a dead worker still holding a lease)
-
-## Step 2 — Confirm scope
-Use AskUserQuestion (chips; also number the options and accept a bare
-number as the answer):
-1. **Clean stale only** — delete stale, keep active (default)
-2. **Force: delete everything** — including the active IN_PROGRESS task(s)
-Proceed only after a yes. If nothing is deletable in the chosen scope, say
-the queue is already clean.
-
-## Step 3 — Delete
-Call `delete_stale_tasks` (with `force: true` only for option 2), report the
-result, then stand by (loop on `wait_for_task` like `waitclaudexmcp` Step 3
-— the turn never ends on an empty queue).
+Call `delete_task` separately for each confirmed ID with `owner_confirmed=true`. Report exactly which IDs
+were deleted or refused. Then call `wait_for_task` repeatedly to stand by for
+new work. On timeout, call it again without ending the turn.

@@ -14,6 +14,7 @@ import {
 
 export interface QueueProjectPayload {
   key: string;
+  projectName?: string | null;
   planTitle?: string | null;
   description?: string | null;
   branch?: string | null;
@@ -21,6 +22,8 @@ export interface QueueProjectPayload {
   bindingState?: string | null;
   bindingCode?: string | null;
   criteriaLocked?: number | null;
+  reviewerAgent?: string | null;
+  workerAgent?: string | null;
   hasDatabase?: boolean;
 }
 
@@ -42,6 +45,7 @@ export interface QueueTaskPayload {
   rework?: boolean;
   leaseHolder?: string | null;
   leaseUntil?: string | null;
+  lastHeartbeatAt?: string | null;
   leaseTtlMax?: number | null;
   deliveryStatus?: string | null;
   deliveryAttempts?: number | null;
@@ -54,6 +58,8 @@ export interface QueueTaskPayload {
   del?: number | null;
   planLabel?: string | null;
   summary?: string | null;
+  checks?: string | null;
+  reviewEvidence?: Record<string, string> | null;
   approval?: Partial<ApprovalInfo> | null;
   criteria?: Array<{ state?: string; text?: string }>;
   diffSnippet?: Array<{ type?: string; text?: string }>;
@@ -62,6 +68,7 @@ export interface QueueTaskPayload {
   updatedAt?: string | null;
   hasReport?: boolean | null;
   screenshotPaths?: Array<string | null>;
+  evidencePaths?: Array<string | null>;
 }
 
 export interface QueueEventPayload {
@@ -152,10 +159,10 @@ export function mapQueueStatus(
   if (status === 'PASSED' || status === 'PASS' || status === 'COMPLETED' || status === 'DONE') {
     return 'PASS';
   }
-  if (status === 'READY_FOR_REVIEW' || status === 'AWAITING_REVIEW') {
+  if (status === 'READY_FOR_REVIEW' || status === 'AWAITING_REVIEW' || status === 'IN_REVIEW') {
     return 'AWAITING_REVIEW';
   }
-  if (status === 'IN_REVIEW' || status === 'IN_PROGRESS' || status === 'RUNNING') {
+  if (status === 'IN_PROGRESS' || status === 'RUNNING') {
     return 'IN_PROGRESS';
   }
   if (status === 'AWAITING_HUMAN_APPROVAL' || status === 'PENDING_APPROVAL') {
@@ -351,7 +358,7 @@ export function mapQueuePayload(
   const projectKeyToName = new Map<string, string>();
   const projects: ProjectRecord[] = (payload.projects ?? []).map((p) => {
     const key = p.key || 'unknown';
-    const name = deriveProjectName(key, p.planTitle);
+    const name = p.projectName?.trim() || deriveProjectName(key, p.planTitle);
     projectKeyToName.set(key, name);
     const isLocked = (p.bindingState ?? '').toLowerCase().includes('lock');
     return {
@@ -363,6 +370,8 @@ export function mapQueuePayload(
       binding: isLocked ? 'Plan Locked' : 'Unbound',
       bindingCode: p.bindingCode?.trim() || (isLocked ? 'locked' : 'None'),
       criteriaLocked: typeof p.criteriaLocked === 'number' ? Math.max(0, p.criteriaLocked) : 0,
+      reviewerAgent: p.reviewerAgent,
+      workerAgent: p.workerAgent,
     };
   });
 
@@ -413,7 +422,8 @@ export function mapQueuePayload(
       verdictCount: rawVerdicts.length,
     });
 
-    const leaseHolder = normalizeLeaseHolder(t.leaseHolder);
+    const leaseHolder = t.status?.toUpperCase() === 'IN_REVIEW'
+      ? 'Reviewer' : normalizeLeaseHolder(t.leaseHolder);
     const leaseInfo = computeLeaseSecondsRemaining(t.leaseUntil, nowMs);
     const rawTtlMax = typeof t.leaseTtlMax === 'number' && t.leaseTtlMax > 0 ? t.leaseTtlMax : 0;
     const ttlMax = leaseInfo.known ? Math.max(rawTtlMax, leaseInfo.remainingSec, 1) : 0;
@@ -464,7 +474,8 @@ export function mapQueuePayload(
             tone: t.approval?.tone === 'rose' ? 'rose' : 'amber',
             requestedBy: t.approval?.requestedBy || 'System',
             waiting: t.approval?.waiting || formatRelativeTime(t.updatedAt, nowMs),
-            reason: t.approval?.reason || 'Requires owner approval via CLI before continuing.',
+            reason: t.approval?.reason || 'Your decision is needed before work continues.',
+            requestId: t.approval?.requestId ?? null,
           }
         : null;
 
@@ -475,6 +486,7 @@ export function mapQueuePayload(
       status,
       leaseHolder,
       leaseUntil: t.leaseUntil ?? null,
+      lastHeartbeatAt: t.lastHeartbeatAt ?? null,
       leaseTtlKnown: leaseHolder ? leaseInfo.known : false,
       ttlSec: leaseHolder && leaseInfo.known ? leaseInfo.remainingSec : 0,
       ttlMax,
@@ -487,6 +499,8 @@ export function mapQueuePayload(
       del: typeof t.del === 'number' ? t.del : 0,
       planLabel: t.planLabel?.trim() || 'Unbound',
       summary: t.summary?.trim() || '',
+      checks: t.checks?.trim() || '',
+      reviewEvidence: t.reviewEvidence || {},
       approval,
       criteria,
       diffSnippet,
@@ -499,6 +513,9 @@ export function mapQueuePayload(
         })),
       hasReport: Boolean(t.hasReport),
       screenshotPaths: (t.screenshotPaths ?? []).filter(
+        (p): p is string => typeof p === 'string' && p.trim().length > 0,
+      ),
+      evidencePaths: (t.evidencePaths ?? []).filter(
         (p): p is string => typeof p === 'string' && p.trim().length > 0,
       ),
     };

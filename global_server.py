@@ -11,9 +11,13 @@ import threading
 import time
 import uuid
 import webbrowser
+import secrets
+from urllib.parse import quote
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from mcp.server.fastmcp import FastMCP, Image
 from queue_core import Queue, QueueError
+from plan_ledger import append_plan_entry, plan_lock, save_binding, validate_attachments
 import service
 
 STATE = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / '.local' / 'share'))) / 'cc-handoff' / 'projects'
@@ -22,18 +26,49 @@ _QUEUE_CACHE: dict[Path, Queue] = {}
 CODEX_SESSIONS = Path.home() / '.codex' / 'sessions'
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_REPORT_IMAGES = 20
+SUPPORTED_AGENTS = {'claude-code', 'codex', 'copilot-cli', 'cursor', 'opencode'}
+
+
+@contextmanager
+def project_claim_lock(root):
+    """Serialize worker claims across MCP client processes for one Git project."""
+    folder = project_state(root)
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / '.worker-claim.lock').open('a+b') as lock:
+        if lock.tell() == 0:
+            lock.write(b'0')
+            lock.flush()
+        lock.seek(0)
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            if os.name == 'nt':
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 mcp = FastMCP('Claudex Mcp', log_level='ERROR', instructions=(
-    'Supply the absolute Git project path on every call. Check handoff_preflight before starting. '
-    'Only the intended Codex reviewer should call bind_current_codex_chat. '
-    'Create a task once with acceptance '
-    'criteria, claim it as worker or reviewer, and submit results. Never mix projects. '
-    'Code edits are performed by the coding agent using its normal project tools. '
-    'Read get_project_context before working. The user binds a Codex chat with bind_codex_thread. '
-    'After submit_report, call wait_for_review even if chat_notification is sending; it tracks delivery and waits for the review. If INSTRUCTION_READY, '
-    'claim as worker again and follow next_prompt. Stop on PASSED or NEEDS_HUMAN. '
-    'To stay available for more planning instructions, call wait_for_instruction with the last '
-    'instruction_id; the planner sends new work with send_instruction. '
-    'Reports are sent to the bound Codex chat for review. If delivery fails, stop and report the reason.'))
+    'Supply the absolute Git project path on every call. Check handoff_preflight, '
+    'then get_project_context and list_tasks before starting. The owner selects a '
+    'planner/reviewer and coding worker with configure_agents. Only the intended '
+    'Codex reviewer should call bind_current_codex_chat. Record later owner-approved '
+    'plan decisions with append_plan_decision and a conversation source. Create '
+    'tasks with frozen acceptance criteria; create_planned_task generates short IDs. '
+    'Never mix projects or claim another role. One project has one active coding worker. '
+    'Workers call heartbeat during long coding steps, edit and commit using their normal project tools, submit_report, then '
+    'wait_for_review. On FAIL, follow the scoped next_prompt and resubmit. On PASS, '
+    'stand by for new work. Reviewers claim READY_FOR_REVIEW, inspect committed diff '
+    'and required images and media, and submit PASS with evidence for every criterion '
+    'or FAIL with a scoped repair prompt. Ask the owner for decisions outside the '
+    'agreed plan. Use get_owner_report for readable progress. Non-Codex reviewers '
+    'use wait_for_review_task; Codex can also receive a bound chat notification. '
+    'A client that exits must reconnect and inspect queue and Git state before resuming.'))
 
 
 def project_root(project_path):
@@ -117,9 +152,102 @@ def handoff_preflight(project_path: str) -> dict:
         head = None
     binding = project_state(root) / 'codex-binding.json'
     context = json.loads(binding.read_text(encoding='utf-8')) if binding.exists() else {}
-    return {'ready': bool(head and context.get('thread_id')), 'git_ready': True,
+    return {'ready': bool(head and (context.get('reviewer_agent') or context.get('thread_id'))), 'git_ready': True,
             'project_path': str(root), 'head': head, 'bound': bool(context.get('thread_id')),
-            'thread_id': context.get('thread_id')}
+            'thread_id': context.get('thread_id'), 'reviewer_agent': context.get('reviewer_agent', 'codex' if context.get('thread_id') else None),
+            'worker_agent': context.get('worker_agent')}
+
+
+@mcp.tool()
+def configure_agents(project_path: str, reviewer_agent: str, worker_agent: str,
+                     project_plan: str, reviewer_thread_id: str = '',
+                     plan_source: str = 'Owner project discussion',
+                     plan_attachments: list[str] | None = None) -> dict:
+    """Record the owner's chosen agents and agreed plan for a Git project.
+
+    Non-Codex reviewers claim pending reviews from the queue. Codex can receive
+    a push notification when its actual thread ID is provided.
+    """
+    root = project_root(project_path)
+    if reviewer_agent not in SUPPORTED_AGENTS or worker_agent not in SUPPORTED_AGENTS:
+        raise QueueError('Choose claude-code, codex, copilot-cli, cursor or opencode')
+    if not project_plan.strip() or len(project_plan) > 60000:
+        raise QueueError('Provide an agreed plan of 1 to 60000 characters')
+    if not plan_source.strip() or len(plan_source) > 200:
+        raise QueueError('Provide a conversation source for the initial plan')
+    files = validate_attachments(plan_attachments)
+    if reviewer_thread_id and (reviewer_agent != 'codex' or not re.fullmatch(
+            r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', reviewer_thread_id)):
+        raise QueueError('A Codex reviewer needs a valid Codex thread ID')
+    folder = project_state(root)
+    folder.mkdir(parents=True, exist_ok=True)
+    with plan_lock(folder):
+        target = folder / 'codex-binding.json'
+        previous = json.loads(target.read_text(encoding='utf-8')) if target.exists() else {}
+        if previous.get('thread_id') and reviewer_thread_id and previous['thread_id'] != reviewer_thread_id:
+            raise QueueError('Project is already bound to another Codex chat')
+        digest = hashlib.sha256(project_plan.encode()).hexdigest()
+        plans = folder / 'plans'
+        plans.mkdir(exist_ok=True)
+        (plans / (digest + '.txt')).write_text(project_plan, encoding='utf-8')
+        changed = previous.get('project_plan') != project_plan
+        version = previous.get('plan_version', 0) + changed
+        entries = list(previous.get('plan_sources') or [])
+        if changed:
+            entries.append({'version': version, 'plan_hash': digest, 'source': plan_source.strip(),
+                            'at': time.time(), 'decision': project_plan, 'attachments': files,
+                            'decision_key': None})
+        data = dict(previous, reviewer_agent=reviewer_agent, worker_agent=worker_agent,
+                    project_plan=project_plan, plan_hash=digest, plan_version=version,
+                    plan_sources=entries)
+        data['thread_id'] = (reviewer_thread_id or previous.get('thread_id', '')) if reviewer_agent == 'codex' else ''
+        save_binding(folder, data)
+    return {'project_path': str(root), 'reviewer_agent': reviewer_agent,
+            'worker_agent': worker_agent, 'plan_hash': digest, 'plan_version': data['plan_version'],
+            'notification': 'codex-push' if data['thread_id'] else 'queue-poll'}
+
+
+@mcp.tool()
+def append_plan_decision(project_path: str, decision: str, source: str,
+                         attachments: list[str] | None = None) -> dict:
+    """Append an owner-approved decision to the durable project plan; retain previous versions."""
+    root = project_root(project_path)
+    if not decision.strip() or not source.strip():
+        raise QueueError('Decision and its conversation source are required')
+    return append_plan_entry(project_state(root), decision, source, attachments)
+
+
+@mcp.tool()
+def get_plan_ledger(project_path: str) -> dict:
+    """Read the full plan and its dated conversation/attachment sources."""
+    context = get_project_context(project_path)
+    return {'project_plan': context.get('project_plan', ''),
+            'plan_version': context.get('plan_version', 0),
+            'sources': context.get('plan_sources', [])}
+
+
+@mcp.tool()
+def create_planned_task(project_path: str, prompt: str, criteria: list[str],
+                        phase: int, project_code: str = '',
+                        required_images: list[str] | None = None,
+                        require_images: bool = False) -> dict:
+    """Create a task with a short project/phase ID and collision-safe suffix."""
+    root = project_root(project_path)
+    if phase < 1:
+        raise QueueError('Phase must be a positive number')
+    code = project_code or root.name
+    code = re.sub(r'[^A-Z0-9]+', '-', code.upper()).strip('-')[:16]
+    if not code:
+        raise QueueError('Project code needs letters or numbers')
+    existing = {p['phase_id'] for p in list_tasks(str(root))}
+    alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    for _ in range(32):
+        suffix = ''.join(secrets.choice(alphabet) for _ in range(4))
+        task_id = f'{code}-PHASE-{phase}-{suffix}'
+        if task_id not in existing:
+            return create_task(str(root), task_id, prompt, criteria,
+                               required_images=required_images, require_images=require_images)
+    raise QueueError('Could not allocate a unique task ID; retry')
 
 
 @mcp.tool()
@@ -165,22 +293,15 @@ def bind_codex_thread(project_path: str, thread_id: str, project_plan: str) -> d
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / 'codex-binding.json'
     previous = json.loads(target.read_text(encoding='utf-8')) if target.exists() else {}
-    if previous and previous['thread_id'] != thread_id:
+    if previous.get('reviewer_agent') not in (None, 'codex'):
+        raise QueueError('This project has another reviewer; change it with configure_agents first')
+    if previous.get('thread_id') and previous['thread_id'] != thread_id:
         raise QueueError('Project is already bound to another chat')
-    digest = hashlib.sha256(project_plan.encode()).hexdigest()
-    version = previous.get('plan_version', 0)
-    if previous.get('project_plan') != project_plan:
-        version += 1
-    plans = folder / 'plans'
-    plans.mkdir(exist_ok=True)
-    (plans / (digest + '.txt')).write_text(project_plan, encoding='utf-8')
-    temp = folder / ('binding-' + uuid.uuid4().hex + '.tmp')
-    temp.write_text(json.dumps({'thread_id': thread_id, 'project_plan': project_plan,
-                                'plan_hash': digest, 'plan_version': version},
-                               ensure_ascii=False, indent=2), encoding='utf-8')
-    os.replace(temp, target)
+    saved = configure_agents(str(root), 'codex', previous.get('worker_agent') or 'claude-code',
+                             project_plan, reviewer_thread_id=thread_id,
+                             plan_source='Codex reviewer chat')
     return {'project_path': str(root), 'thread_id': thread_id, 'bound': True,
-            'plan_hash': digest, 'plan_version': version}
+            'plan_hash': saved['plan_hash'], 'plan_version': saved['plan_version']}
 
 
 @mcp.tool()
@@ -210,7 +331,8 @@ def auto_bind_codex_chat(project_path: str, project_plan: str | None = None) -> 
                            key=lambda f: f.stat().st_mtime, reverse=True)[:50]
     for session in session_files:
         try:
-            meta = json.loads(session.open(encoding='utf-8').readline())['payload']
+            with session.open(encoding='utf-8') as stream:
+                meta = json.loads(stream.readline())['payload']
         except (OSError, ValueError, KeyError, StopIteration):
             continue
         thread_id = str(meta.get('id') or '')
@@ -241,14 +363,15 @@ def first_codex_user_message(sessions_dir, thread_id):
     """First user message of a Codex session, as a plan seed."""
     for session in sorted(sessions_dir.rglob(f'rollout-*{thread_id}*.jsonl'), key=lambda f: f.stat().st_mtime):
         try:
-            for line in session.open(encoding='utf-8'):
-                entry = json.loads(line)
-                payload = entry.get('payload', {})
-                if payload.get('type') == 'message' and payload.get('role') == 'user':
-                    texts = [part.get('text', '') for part in payload.get('content', []) if isinstance(part, dict)]
-                    text = '\n'.join(t for t in texts if t).strip()
-                    if text and 'CODEX_THREAD_ID' not in text:
-                        return text[:60000]
+            with session.open(encoding='utf-8') as stream:
+                for line in stream:
+                    entry = json.loads(line)
+                    payload = entry.get('payload', {})
+                    if payload.get('type') == 'message' and payload.get('role') == 'user':
+                        texts = [part.get('text', '') for part in payload.get('content', []) if isinstance(part, dict)]
+                        text = '\n'.join(t for t in texts if t).strip()
+                        if text and 'CODEX_THREAD_ID' not in text:
+                            return text[:60000]
         except (OSError, ValueError, KeyError):
             continue
     return None
@@ -256,7 +379,7 @@ def first_codex_user_message(sessions_dir, thread_id):
 
 @mcp.tool()
 def get_project_context(project_path: str) -> dict:
-    """Read the agreed plan and Codex chat binding before coding or reviewing."""
+    """Read selected agents, the agreed plan and any Codex chat binding."""
     root = project_root(project_path)
     path = project_state(root) / 'codex-binding.json'
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
@@ -267,6 +390,9 @@ def notify_bound_chat(root, task_id, report_id, evidence_only=False):
     if not path.exists():
         return {'delivered': False, 'safe_to_retry': True, 'reason': 'No Codex chat bound to this project'}
     binding = json.loads(path.read_text(encoding='utf-8'))
+    if binding.get('reviewer_agent', 'codex') != 'codex' or not binding.get('thread_id'):
+        return {'queued': True, 'delivered': False, 'mode': 'queue-poll',
+                'reason': 'Reviewer can claim the report from the shared queue'}
     managed = Path.home() / '.codex' / 'packages' / 'app-server-daemon' / 'current' / 'bin' / 'codex.exe'
     codex = (str(managed) if managed.is_file() else shutil.which('codex') or os.environ.get('CODEX_CLI_PATH') or
              str(Path.home() / '.codex' / 'plugins' / '.plugin-appserver' / 'codex.exe'))
@@ -419,14 +545,16 @@ def list_tasks(project_path: str) -> list[dict]:
 
 
 @mcp.tool()
-def delete_task(project_path: str, task_id: str) -> dict:
-    """Delete a task and its history (owner-approved discard only). Refuses tasks that are IN_PROGRESS."""
+def delete_task(project_path: str, task_id: str, owner_confirmed: bool = False) -> dict:
+    """Delete a task and its history (owner-approved discard only). Refuses active work or review."""
+    if not owner_confirmed:
+        raise QueueError('Explicit owner confirmation is required to delete a selected task')
     root, q = queue_for(project_path, task_id)
     p = q.status()
     if not p:
         return {'deleted': False, 'reason': 'Task not found'}
-    if p['status'] == 'IN_PROGRESS':
-        raise QueueError('Task is in progress; send stop=true first, then delete after it stops')
+    if p['status'] in ('IN_PROGRESS', 'IN_REVIEW'):
+        raise QueueError('Task has an active worker or reviewer; stop it and wait for the lease to clear')
     db_path = STATE / hashlib.sha256(str(root).casefold().encode()).hexdigest() / (
         hashlib.sha256(task_id.encode()).hexdigest() + '.db')
     _QUEUE_CACHE.pop(db_path, None)
@@ -435,8 +563,13 @@ def delete_task(project_path: str, task_id: str) -> dict:
 
 
 @mcp.tool()
-def delete_stale_tasks(project_path: str, force: bool = False) -> dict:
-    """Bulk-delete tasks in this project. Default keeps IN_PROGRESS; force=true deletes EVERYTHING, including tasks with active leases (owner-approved)."""
+def delete_stale_tasks(project_path: str, force: bool = False,
+                       owner_confirmed: bool = False) -> dict:
+    """Legacy bulk delete of idle tasks. Confirm exact selection through delete_task instead."""
+    if not owner_confirmed:
+        raise QueueError('Explicit owner confirmation is required to delete tasks')
+    if force:
+        raise QueueError('Active tasks cannot be force-deleted; stop the agent and use delete_task')
     root = project_root(project_path)
     folder = STATE / hashlib.sha256(str(root).casefold().encode()).hexdigest()
     deleted, kept = [], []
@@ -444,13 +577,13 @@ def delete_stale_tasks(project_path: str, force: bool = False) -> dict:
         p = Queue(file).status()
         if not p:
             continue
-        if p['status'] == 'IN_PROGRESS' and not force:
+        if p['status'] in ('IN_PROGRESS', 'IN_REVIEW'):
             kept.append({'task_id': p['phase_id'], 'status': p['status'], 'lease_until': p.get('lease_until')})
             continue
         _QUEUE_CACHE.pop(file, None)
         file.unlink()
         deleted.append({'task_id': p['phase_id'], 'status': p['status']})
-    return {'deleted': deleted, 'kept': kept if not force else []}
+    return {'deleted': deleted, 'kept': kept}
 
 
 @mcp.tool()
@@ -461,10 +594,32 @@ def wait_for_task(project_path: str, timeout_sec: int = 600) -> dict:
     deadline = time.time() + max(10, min(int(timeout_sec), 900))
     while time.time() < deadline:
         ready = []
+        busy = False
         for file in sorted(folder.glob('*.db')):
             p = Queue(file).status()
+            if p and p['status'] == 'IN_PROGRESS':
+                busy = True
             if p and p['status'] == 'INSTRUCTION_READY' and not p.get('stop_requested'):
                 ready.append({'task_id': p['phase_id'], 'title': (p.get('prompt') or '')[:120]})
+        if ready and not busy:
+            return {'ready': True, 'tasks': ready}
+        time.sleep(5)
+    return {'ready': False, 'tasks': []}
+
+
+@mcp.tool()
+def wait_for_review_task(project_path: str, timeout_sec: int = 600) -> dict:
+    """Wait for a submitted report so any reviewer client can stay on standby."""
+    root = project_root(project_path)
+    folder = project_state(root)
+    deadline = time.monotonic() + max(10, min(int(timeout_sec), 900))
+    while time.monotonic() < deadline:
+        ready = []
+        for file in sorted(folder.glob('*.db')):
+            p = Queue(file).status()
+            if p and p['status'] == 'READY_FOR_REVIEW':
+                ready.append({'task_id': p['phase_id'], 'title': (p.get('prompt') or '')[:120],
+                              'report_id': p.get('report_id')})
         if ready:
             return {'ready': True, 'tasks': ready}
         time.sleep(5)
@@ -510,6 +665,42 @@ def get_handoff_status(project_path: str, task_id: str) -> dict:
 
 
 @mcp.tool()
+def get_owner_report(project_path: str, task_id: str) -> dict:
+    """Owner-facing task progress and evidence links, separate from agent repair instructions."""
+    root, q = queue_for(project_path, task_id)
+    p = q.status()
+    if not p:
+        raise QueueError('Task not found')
+    report = p.get('report') or {}
+    review = p.get('review') or {}
+    project_key = hashlib.sha256(str(root).casefold().encode()).hexdigest()
+    images = []
+    for item in report.get('images', []):
+        path = item.get('path')
+        if path:
+            images.append({'path': path, 'url': f'{service.url()}/api/image?project={quote(project_key)}&task={quote(task_id)}&path={quote(path)}'})
+    status = p['status']
+    last_signal = p.get('last_heartbeat_at')
+    worker_health = ('Worker lease expired; confirm the old process stopped before recovery'
+                     if status == 'IN_PROGRESS' and p.get('lease_until', 0) <= time.time() else
+                     'No recent worker signal; check its app before recovery'
+                     if status == 'IN_PROGRESS' and last_signal and time.time() - last_signal > 900 else
+                     'Worker signalled recently' if status == 'IN_PROGRESS' and last_signal else
+                     'No active coding worker')
+    next_step = ('Completed; the worker can stand by for a new task' if status == 'PASSED' else
+                 'Owner decision required' if status in ('NEEDS_HUMAN', 'AWAITING_HUMAN_APPROVAL') else
+                 'Reviewer is checking the result' if status in ('READY_FOR_REVIEW', 'IN_REVIEW') else
+                 'Worker continues the assigned task')
+    return {'project': root.name, 'task_id': task_id, 'instruction': p.get('prompt', ''),
+            'status': status, 'progress': report.get('summary', ''), 'checks': report.get('checks', ''),
+            'worker_health': worker_health, 'last_agent_signal_at': last_signal,
+            'review_verdict': review.get('verdict'), 'review_evidence': review.get('evidence', {}),
+            'next_step': next_step, 'owner_decision_reason': p.get('approval_reason'), 'images': images,
+            'evidence_files': [{'path': name, 'project_path': str(root / name)}
+                               for name in report.get('evidence_files', [])]}
+
+
+@mcp.tool()
 def retry_review_notification(project_path: str, task_id: str) -> dict:
     """Retry only a definitely unsent notification after backoff, at most three attempts."""
     root, q = queue_for(project_path, task_id)
@@ -543,20 +734,45 @@ def request_owner_approval(project_path: str, task_id: str, reason: str) -> dict
 
 
 @mcp.tool()
+def request_review_owner_decision(project_path: str, task_id: str,
+                                  lease_token: str, reason: str) -> dict:
+    """Pause an active review when a decision would change the owner's agreed plan."""
+    _, q = queue_for(project_path, task_id)
+    return q.reviewer_request_approval(lease_token, reason)
+
+
+@mcp.tool()
 def record_owner_decision(project_path: str, task_id: str, approve: bool, note: str,
                           owner_confirmed: bool = False) -> dict:
     """Record an actual owner decision. Never infer approval from agent output."""
     if not owner_confirmed:
         raise QueueError('Explicit owner confirmation is required')
-    _, q = queue_for(project_path, task_id)
-    return q.human_decision(approve, note)
+    root, q = queue_for(project_path, task_id)
+    pending = q.status() or {}
+    result = q.human_decision(approve, note)
+    try:
+        append_plan_entry(project_state(root),
+                          f"Task {task_id}: owner {'approved' if approve else 'rejected'} the request "
+                          f"'{pending.get('approval_reason', '')}'. Owner note: {note.strip()}",
+                          f'Owner chat decision for {task_id}',
+                          decision_key=f"owner:{task_id}:{result.get('approval_request_id') or result['updated_at']}")
+        recorded = True
+    except (ValueError, OSError, json.JSONDecodeError):
+        recorded = False
+    return dict(result, plan_recorded=recorded)
 
 
 @mcp.tool()
 def claim_task(project_path: str, task_id: str, role: str, owner: str) -> dict:
     """Claim a task as worker or reviewer. Empty result means unavailable."""
-    _, q = queue_for(project_path, task_id)
-    return q.claim(role, owner) or {}
+    root, q = queue_for(project_path, task_id)
+    if role != 'worker':
+        return q.claim(role, owner) or {}
+    with project_claim_lock(root):
+        for other in list_tasks(str(root)):
+            if other['phase_id'] != task_id and other['status'] == 'IN_PROGRESS':
+                return {}
+        return q.claim(role, owner) or {}
 
 
 @mcp.tool()
@@ -567,7 +783,7 @@ def heartbeat(project_path: str, task_id: str, lease_token: str) -> dict:
     return {'ok': True}
 
 
-def validate_report_evidence(root, p, head_commit, images):
+def validate_report_evidence(root, p, head_commit, images, evidence_files=None):
     names = [image_path_check(name)[0] for name in (images or [])]
     if len(names) > MAX_REPORT_IMAGES or len(set(names)) != len(names):
         raise QueueError('Provide at most 20 unique image paths')
@@ -577,6 +793,22 @@ def validate_report_evidence(root, p, head_commit, images):
     if p.get('require_images') and not names:
         raise QueueError('At least one committed screenshot is required')
     result = snapshot(root, p['base_commit'], head_commit)
+    files = []
+    for name in evidence_files or []:
+        normalized = name.replace('\\', '/')
+        path = PurePosixPath(normalized)
+        if (not normalized or path.is_absolute() or '..' in path.parts or ':' in normalized
+                or any(ord(char) < 32 for char in normalized)
+                or str(path) != normalized or path.suffix.lower() not in ('.mp4', '.webm', '.pdf', '.txt')):
+            raise QueueError('Evidence file must be a committed project-relative MP4, WebM, PDF or TXT')
+        entry = git(root, 'ls-tree', result['head'], '--', ':(literal)' + normalized)
+        if not entry.startswith(('100644 blob ', '100755 blob ')):
+            raise QueueError('Evidence file must be a regular committed file: ' + normalized)
+        files.append(normalized)
+    if len(files) > 20 or len(set(files)) != len(files):
+        raise QueueError('Provide at most 20 unique evidence files')
+    if files:
+        result['evidence_files'] = files
     if names:
         result['images'] = [report_image(root, result['head'], name)[0] for name in names]
     return result
@@ -584,20 +816,22 @@ def validate_report_evidence(root, p, head_commit, images):
 
 @mcp.tool()
 def report_preflight(project_path: str, task_id: str, head_commit: str,
-                     images: list[str] | None = None) -> dict:
+                     images: list[str] | None = None, evidence_files: list[str] | None = None) -> dict:
     """Check committed evidence before submitting. Does not consume a repair or call a model."""
     root, q = queue_for(project_path, task_id)
     p = q.status()
     if not p or 'base_commit' not in p:
         raise QueueError('Create the task first')
-    result = validate_report_evidence(root, p, head_commit, images)
-    return {'ready': True, 'head': result['head'], 'images': result.get('images', [])}
+    result = validate_report_evidence(root, p, head_commit, images, evidence_files)
+    return {'ready': True, 'head': result['head'], 'images': result.get('images', []),
+            'evidence_files': result.get('evidence_files', [])}
 
 
 @mcp.tool()
 def submit_report(project_path: str, task_id: str, lease_token: str, submission_id: str,
-                  head_commit: str, summary: str, checks: str, images: list[str] | None = None) -> dict:
-    """Submit committed work and request review in the bound Codex chat. Then call wait_for_review."""
+                  head_commit: str, summary: str, checks: str, images: list[str] | None = None,
+                  evidence_files: list[str] | None = None) -> dict:
+    """Submit committed work for review; Codex may also receive a bound chat alert."""
     if images and len(images) > MAX_REPORT_IMAGES:
         raise QueueError('Provide at most 20 unique image paths')
     root, q = queue_for(project_path, task_id)
@@ -605,11 +839,13 @@ def submit_report(project_path: str, task_id: str, lease_token: str, submission_
     if not p or 'base_commit' not in p:
         raise QueueError('Create the task first')
     def report():
-        return dict(validate_report_evidence(root, p, head_commit, images),
+        return dict(validate_report_evidence(root, p, head_commit, images, evidence_files),
                     passed=True, summary=summary[:4000], checks=checks[:4000])
     request = {'head': head_commit, 'summary': summary, 'checks': checks}
     if images:
         request['images'] = images
+    if evidence_files:
+        request['evidence_files'] = evidence_files
     result = q.report(lease_token, submission_id, report, request=request)
     if result['status'] == 'READY_FOR_REVIEW':
         delivery = schedule_notification(root, q, task_id, result['report_id'])

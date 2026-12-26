@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, Circle, Copy, X, XCircle } from 'lucide-react';
 import { DELIVERY_META, type DiffLine, type TaskRecord } from '../data/dashboardData';
+import { parseLeaseUntilMs } from '../data/fromQueue';
 import { formatLeaseTTL } from '../utils/dashboard';
 import { StatusText } from './StatusBadge';
 
@@ -22,6 +23,7 @@ function parseDiffLines(diff: string): DiffLine[] {
 
 interface InspectorDrawerProps {
   task: TaskRecord | null;
+  advanced: boolean;
   onClose: () => void;
   onCopy: (text: string, message: string) => void;
 }
@@ -33,7 +35,7 @@ const DIFF_LINE_CLASSES: Record<DiffLine['type'], string> = {
   ctx: 'text-[#90a4aa]',
 };
 
-export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps) {
+export function InspectorDrawer({ task, advanced, onClose, onCopy }: InspectorDrawerProps) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const [fullDiff, setFullDiff] = useState<FullDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -70,6 +72,7 @@ export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps)
 
   const fullDiffLines = fullDiff && !fullDiff.error ? parseDiffLines(fullDiff.diff) : [];
   const diffText = task ? task.diffSnippet.map((l) => l.text).join('\n') : '';
+  const lastSignalMs = parseLeaseUntilMs(task?.lastHeartbeatAt);
 
   return (
     <aside
@@ -86,7 +89,7 @@ export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps)
           <div className="flex items-start justify-between gap-3 border-b border-line bg-[#0b1114] px-5 py-4">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-[13px] font-bold text-cyan">{task.id}</span>
+                <span className="font-mono text-[13px] font-bold text-cyan" title={task.id}>{advanced || task.id.length <= 28 ? task.id : task.id.slice(0, 8)}</span>
                 <StatusText status={task.status} />
                 <span className="font-mono text-[11px] text-muted">{task.project}</span>
               </div>
@@ -109,7 +112,43 @@ export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps)
           </div>
 
           <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
-            <p className="text-[13px] leading-relaxed text-ink-soft">{task.summary}</p>
+            <div className="rounded-xl border border-line bg-white/[0.025] p-4">
+              <h3 className="text-sm font-semibold text-ink">Owner report</h3>
+              <p className="mt-3 text-xs text-muted">Your instruction</p>
+              <p className="mt-1 text-sm text-ink">{task.title}</p>
+              <p className="mt-3 text-xs text-muted">Progress</p>
+              <p className="mt-1 text-sm text-ink-soft"><StatusText status={task.status} compact /> · {task.summary || 'Work has not been reported yet.'}</p>
+              <p className="mt-3 text-xs text-muted">Review decision</p>
+              <p className="mt-1 text-sm text-ink-soft">{Object.values(task.reviewEvidence || {}).join(' · ') || task.verdicts.at(-1)?.note || (task.status === 'PASS' ? 'Passed review.' : 'Review has not finished yet.')}</p>
+              <p className="mt-3 text-xs text-muted">Next step</p>
+              <p className="mt-1 text-sm text-ink-soft">{task.status === 'PASS' ? 'Complete. Worker will wait for a new task.' : task.status === 'PENDING_APPROVAL' || task.status === 'BLOCKED' ? 'Your decision is needed.' : task.status === 'AWAITING_REVIEW' ? 'Reviewer is checking the result.' : 'Agents will continue this task.'}</p>
+            </div>
+            {(task.screenshotPaths ?? []).length > 0 ? <div>
+              <h3 className="mb-2 text-sm font-semibold text-ink">Visual evidence</h3>
+              <div className="grid gap-2 sm:grid-cols-2">{task.screenshotPaths?.map((path) => <a key={path}
+                href={`/api/image?project=${encodeURIComponent(task.project)}&task=${encodeURIComponent(task.id)}&path=${encodeURIComponent(path)}`}
+                target="_blank" rel="noreferrer" className="overflow-hidden rounded-xl border border-line hover:border-line-teal">
+                <img src={`/api/image?project=${encodeURIComponent(task.project)}&task=${encodeURIComponent(task.id)}&path=${encodeURIComponent(path)}`}
+                  alt={`Evidence: ${path}`} loading="lazy" className="max-h-52 w-full object-contain bg-bg" />
+                <span className="block truncate p-2 text-xs text-ink-soft">{path}</span>
+              </a>)}</div>
+            </div> : <p className="text-xs text-muted">No visual evidence attached.</p>}
+            {(task.evidencePaths ?? []).length > 0 && <div>
+              <h3 className="mb-2 text-sm font-semibold text-ink">Other evidence files</h3>
+              <ul className="space-y-2">{task.evidencePaths?.map((path) => <li key={path}
+                className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2 text-xs text-ink-soft">
+                <span className="min-w-0 truncate" title={path}>{path}</span>
+                <button type="button" onClick={() => onCopy(path, `Copied evidence path ${path}`)}
+                  className="shrink-0 font-semibold text-mint hover:underline">Copy path</button>
+              </li>)}</ul>
+            </div>}
+
+            {advanced && <>
+
+            {lastSignalMs !== null && <p className="text-xs text-muted">
+              Last agent signal: {new Date(lastSignalMs).toLocaleString()}
+              . A valid lease alone does not prove the app is still running.
+            </p>}
 
             {/* Role Handoff Strip */}
             <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 rounded-xl border border-line bg-white/[0.025] px-3.5 py-2.5">
@@ -206,34 +245,6 @@ export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps)
               )}
             </div>
 
-            {/* Report Screenshots */}
-            {(task.screenshotPaths ?? []).length > 0 && (
-              <div>
-                <h3 className="mb-2 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">
-                  Report Screenshots
-                </h3>
-                <div className="flex flex-col gap-2">
-                  {(task.screenshotPaths ?? []).map((path) => (
-                    <a
-                      key={path}
-                      href={`/api/image?project=${encodeURIComponent(task.project)}&task=${encodeURIComponent(task.id)}&path=${encodeURIComponent(path)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="block overflow-hidden rounded-xl border border-line transition-colors hover:border-line-teal"
-                      title={`Open ${path}`}
-                    >
-                      <img
-                        src={`/api/image?project=${encodeURIComponent(task.project)}&task=${encodeURIComponent(task.id)}&path=${encodeURIComponent(path)}`}
-                        alt={`Report screenshot ${path}`}
-                        loading="lazy"
-                        className="max-h-72 w-full object-contain bg-bg"
-                      />
-                    </a>
-                  ))}
-                </div>
-              </div>
-            )}
-
             {/* Review Verdict History */}
             <div>
               <h3 className="mb-2 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">
@@ -304,6 +315,7 @@ export function InspectorDrawer({ task, onClose, onCopy }: InspectorDrawerProps)
                 <div className="mt-1 text-muted">{task.deliveryNote}</div>
               </div>
             </div>
+            </>}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-[#0b1114] px-5 py-3.5">

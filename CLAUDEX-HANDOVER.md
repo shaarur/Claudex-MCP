@@ -1,119 +1,62 @@
-# Claudex Mcp — maintainer handover
+# Claudex MCP 1.6.0 maintainer handover
 
-## Mission
-
-cc-haha is the coding worker. Codex Desktop is the planner and reviewer.
-Claudex Mcp connects them through a local queue so the owner can follow the
-same project plan without relaying reports. The owner approves changes of
-scope and sensitive actions. Keep the project global across Git projects.
-
-## Source and installation
-
-The installed server is `global_server.py` in this repository (clone it
-anywhere; queue data stays under `%LOCALAPPDATA%\cc-handoff\projects`).
-
-The desktop MCP entries are named `claudex-mcp` in
-`~/.claude.json` and `~/.codex/config.toml`. Both point at the same
-Python executable and server script. Reload the MCP connection after changes.
-Do not print or copy other configuration entries or credentials.
-
-This directory is not currently a Git repository. Do not initialize Git,
-stage trial data or move the installed server without owner authorization.
-For a future Git migration, preserve the configured absolute path or update
-both entries with backups. Exclude local state, logs, generated files and
-private data before staging.
-
-## Code map
+Claudex is a local MCP queue between an owner-selected planner/reviewer and
+coding worker. Five client IDs are supported: Claude Code, Codex, GitHub
+Copilot CLI, Cursor local and OpenCode. The queue and dashboard are provider
+neutral; only Codex has the existing bound-chat push integration. See
+`docs/AGENT-SUPPORT.md` for the exact support boundary.
 
 | File | Responsibility |
-|---|---|
-| `global_server.py` | FastMCP STDIO tools, Git snapshots, plan binding, evidence validation, Codex notifications, dashboard registration |
-| `queue_core.py` | SQLite state machine, leases, idempotency, notification outbox, instruction wait and owner gates |
-| `service.py` | Managed dashboard lifecycle (single instance, crash recovery, explicit stop) and queue backup |
-| `dashboard.py` | Read-only HTTP server: the built React dashboard, `/api/queue`, `/api/diff`, `/api/image` |
-| `src/`, `dist/` | The React dashboard source and its committed build |
-| `test_*.py` | Offline unit and real STDIO protocol tests |
-| `CHAT-HANDOFF.md` | Current setup, review, image and recovery workflow |
-| `GLOBAL.md` | Installation and naming summary |
+| --- | --- |
+| `global_server.py` | MCP tools, project bindings, Git and evidence checks, review notification |
+| `queue_core.py` | SQLite task state, leases, review verdicts, owner gates, standby waits |
+| `service.py` | Dashboard service lifecycle and queue backup |
+| `dashboard.py` | Read-only queue API, owner decision endpoint and static frontend |
+| `plan_ledger.py` | Versioned plan sources, attachments and owner decisions |
+| `src/`, `dist/` | Dashboard source and committed build |
+| `skills/`, `.claude/skills/` | Claude Code operator flows |
+| `test_*.py` | Queue, MCP, dashboard and service checks |
 
-The queue is under `%LOCALAPPDATA%\cc-handoff\projects`, partitioned by
-Git root and task ID. Preserve this directory. It contains project plans,
-task history and Codex bindings. Never edit live SQLite state by hand.
-The old `cc-handoff` directory name remains for compatibility.
+The live state lives under `%LOCALAPPDATA%\cc-handoff\projects`, keyed by Git
+root and task ID. Its existing directory and binding filename are retained
+for compatibility. Never commit this state, caches, private configuration or
+credentials. Use the same Python environment and absolute server path for
+both client registrations.
 
-## Current behavior
+## Flow
 
-- `handoff_preflight` checks Git, baseline and binding. `prepare_project`
-  initializes Git only when explicitly requested and never stages user files.
-- `bind_current_codex_chat` uses the server's CODEX_THREAD_ID when available.
-  Otherwise bind the actual intended thread via `bind_codex_thread`.
-  Bindings cannot be silently replaced. Plans have hashes and versions.
-- `create_task` freezes the plan and acceptance criteria. Optional
-  `required_images` and `require_images` enforce evidence requirements.
-- The worker claims a lease, edits and commits its own changes, runs
-  `report_preflight` and calls `submit_report`. The reviewer claims the
-  report, reads `get_git_diff` and submits evidence or a scoped repair.
-- `wait_for_review` waits locally. Notifications are tracked through
-  sending, queued, acknowledged and completed. Definitely unsent messages
-  can retry with backoff up to three attempts. Unknown or queued messages
-  are not blindly resent.
-- PNG/JPEG screenshots must be committed regular files. Up to 20 files,
-  20 MiB each, are supported. `get_report_image` returns native MCP image
-  content. Required images must be fetched before PASS. Fetching does not
-  establish that a human inspected the image.
-- `attach_review_evidence` permits one owner-authorized evidence-only
-  review from NEEDS_HUMAN. It rejects code changes and preserves the
-  coding retry count.
-- `recover_task` handles expired reviewer leases. A writer whose lease
-  expired requires owner confirmation that the old worker stopped before
-  resuming. `request_owner_approval` and `record_owner_decision` record
-  decisions. Confirmation flags are caller attestations.
-- `get_handoff_status` reports timings, repair counts, plan version and
-  notification state. No model is called for status or waiting. A queued
-  Codex message can still wait behind an active writer.
-- `wait_for_instruction` keeps the worker available between phases. Each
-  instruction carries an `instruction_id`; a reconnect passes the last one
-  handled and gets `ALREADY_HANDLED` instead of a repeat. `send_instruction`
-  delivers planner instructions or a STOP to an idle task only. New work
-  after PASS needs explicit criteria and the current Git baseline and is
-  archived in `history`. Timeout, STOP and expired-lease recovery do not
-  create tasks, claims or reports.
+1. `handoff_preflight` checks Git and binding. `configure_agents` stores the
+   selected roles and full agreed plan. `append_plan_decision` adds later
+   owner-approved decisions with a source. Plans are hashed and versioned.
+2. `create_planned_task` creates a short project/phase ID and freezes criteria
+   and plan snapshot. One worker can hold a lease in a Git project at a time.
+3. The worker commits its changes and calls `report_preflight` and
+   `submit_report`. The reviewer claims the report, reads `get_git_diff` and
+   required images/media, and submits PASS evidence or FAIL repair steps.
+4. `get_owner_report` and the dashboard expose readable progress, outcome,
+   screenshots or media paths, and the next step. An owner decision pauses
+   work; the dashboard can answer a pending question and record it in the
+   task and plan ledger. Approval is an explicit caller attestation.
+5. After PASS, the worker waits for another task. If its lease expires, the
+   queue requires owner confirmation that the old writer stopped before a
+   replacement worker can claim it. A client exit cannot be reversed by MCP.
+
+Codex chat alerts use the existing notification outbox. All other reviewers
+poll `wait_for_review_task`. Dashboard queue reads use read-only SQLite
+connections and redact lease tokens. Its owner decision POST requires a
+same-origin CSRF token; no other dashboard writes are exposed. PNG/JPEG images are verified committed blobs;
+MP4/WebM/PDF/TXT evidence is a committed path only, to be inspected by the
+reviewer's own media-capable tool.
 
 ## Validation
 
-From this directory run:
+Run `python -m unittest discover -q`, `npm run lint`, `npm test -- --run`, and
+`npm run build` from the repository. The 1.6.0 local run passed 76 Python and
+13 frontend tests. These tests do not prove live end-to-end execution in all
+five external agent applications. Automatic process restart for those clients
+is outside the current implementation.
 
-```powershell
-python -m unittest -q test_v2 test_evidence_review test_images test_global_wait test_queue test_setup test_dashboard test_instruction_wait test_service test_notification_delivery
-```
-
-The latest run passed 55 tests, including STDIO image transfer, STDIO
-instruction waiting (timeout, resume, STOP), dashboard endpoints, service
-lifecycle and simulated notification and recovery cases. Tests use temporary
-repositories and mocked notifications.
-Desktop delivery after a restart has not been proven end to end.
-Python may emit a Pydantic lifespan warning during tests.
-
-## Next work — local dashboard
-
-The owner liked the dashboard concept. No dashboard has been built yet.
-Start with a read-only localhost dashboard at `127.0.0.1:8766` that reads the
-existing queue without changing it. Show projects, tasks, timelines,
-notification acknowledgments, reviews, screenshots, pending approvals and
-counts. Refresh locally without model calls. Prefer the Python standard
-library and simple HTML/CSS/JS. Keep the dashboard separate from STDIO
-transport so stdout remains reserved for MCP.
-
-Validate image paths against the stored report and Git revision. Do not expose
-arbitrary files, secrets, raw lease tokens or full logs. Bind to loopback,
-validate origins and avoid write endpoints in the first version. Owner
-approval actions can be planned separately with authentication and CSRF
-protection. Do not add cloud hosting, paid APIs, deployment or new model calls.
-
-## Operating boundaries
-
-Only modify Claudex Mcp files in this directory for maintenance. Do not modify
-MekoChat, Dify, other projects, desktop chat bindings or live task state without
-an explicit owner decision. No push, deployment or paid model test by default.
-Use temporary Git repositories for tests. Report changes, test results,
-limitations and the next decision in the cc-haha session.
+`VERSION` holds the release version. The local pre-commit hook increments a
+patch for ordinary commits; an explicitly requested minor release should
+stage its new `VERSION`. Enable the hook in a new checkout with
+`git config --local core.hooksPath .githooks`.

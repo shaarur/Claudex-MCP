@@ -1,126 +1,82 @@
 import { useState } from 'react';
-import { Check, Copy, Lock } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import type { TaskRecord } from '../data/dashboardData';
 
 interface ApprovalsSectionProps {
   approvals: TaskRecord[];
   onInspect: (taskId: string) => void;
-  onCopy: (text: string, message: string) => void;
+  onDecision: (task: TaskRecord, approve: boolean, note: string) => Promise<void>;
 }
 
-export function ApprovalsSection({ approvals, onInspect, onCopy }: ApprovalsSectionProps) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+export function ApprovalsSection({ approvals, onInspect, onDecision }: ApprovalsSectionProps) {
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const handleCopy = (task: TaskRecord) => {
-    const cmd = `claudex approve ${task.id} --project ${task.project}`;
-    onCopy(cmd, 'Copied! Paste in Owner CLI to approve');
-    setCopiedId(task.id);
-    window.setTimeout(() => {
-      setCopiedId((prev) => (prev === task.id ? null : prev));
-    }, 1800);
+  const decide = async (task: TaskRecord, approve: boolean) => {
+    const key = `${task.project}:${task.id}`;
+    const note = notes[key]?.trim();
+    if (!note || !task.approval?.requestId) return;
+    setSavingId(key);
+    setError(null);
+    try {
+      await onDecision(task, approve, note);
+      setNotes((prev) => ({ ...prev, [key]: '' }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save the decision.');
+    } finally {
+      setSavingId(null);
+    }
   };
 
   return (
-    <section
-      id="approvals"
-      aria-label="Pending Owner Approvals"
-      className="scroll-mt-20 rounded-2xl border border-[#f97316]/35 bg-gradient-to-br from-[#2a1a12]/80 via-surface to-surface p-5 sm:p-6"
-    >
+    <section id="approvals" aria-label="Owner decisions"
+      className="scroll-mt-20 rounded-2xl border border-[#f97316]/35 bg-gradient-to-br from-[#2a1a12]/80 via-surface to-surface p-5 sm:p-6">
       <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <h2 className="text-sm font-semibold text-ink">Pending Approvals</h2>
-          <span aria-hidden="true" className="text-muted/60">·</span>
-          <span className="text-xs text-muted">Owner Gate</span>
-        </div>
-        <span
-          className={`font-mono text-xs font-semibold tabular-nums ${
-            approvals.length > 0 ? 'text-[#fb923c]' : 'text-mint'
-          }`}
-        >
+        <h2 className="text-sm font-semibold text-ink">Your decisions</h2>
+        <span className={`font-mono text-xs font-semibold tabular-nums ${approvals.length ? 'text-[#fb923c]' : 'text-mint'}`}>
           {approvals.length} awaiting
         </span>
       </div>
-
+      {error && <p role="alert" className="mb-3 rounded-lg border border-rose/35 bg-rose/10 px-3 py-2 text-sm text-[#fda4af]">{error}</p>}
       {approvals.length === 0 ? (
         <div className="rounded-xl border border-dashed border-line-strong bg-white/[0.015] px-4 py-6 text-center text-sm text-muted">
-          No tasks awaiting owner approval in the current scope.
+          No decisions needed right now.
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
           {approvals.map((task) => {
-            const riskTone =
-              task.approval?.tone === 'rose'
-                ? 'border-rose/35 bg-rose/10 text-[#fb7185]'
-                : 'border-amber/35 bg-amber/10 text-[#facc15]';
-            const isCopied = copiedId === task.id;
-
-            return (
-              <article
-                key={task.id}
-                className="flex flex-col justify-between gap-3 rounded-xl border border-[#f97316]/25 bg-[#0e0c0d]/90 p-4 transition-colors hover:border-[#f97316]/50"
-              >
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 font-mono text-xs">
-                      <span className="font-bold text-[#fdba74]">{task.id}</span>
-                      <span aria-hidden="true" className="text-muted/50">·</span>
-                      <span className="text-muted">{task.project}</span>
-                    </div>
-                    {task.approval && (
-                      <span className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold tracking-wide ${riskTone}`}>
-                        {task.approval.risk}
-                      </span>
-                    )}
-                  </div>
-
-                  <h3 className="mt-2 text-sm font-semibold leading-snug text-ink">{task.title}</h3>
-
-                  {task.approval && (
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted">
-                      <span>by {task.approval.requestedBy}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>waiting {task.approval.waiting}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="truncate">{task.planLabel}</span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
-                  <button
-                    type="button"
-                    onClick={() => onInspect(task.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#f97316]/35 bg-[#f97316]/12 px-3 py-1.5 text-xs font-semibold text-[#fdba74] transition-colors hover:bg-[#f97316]/20 cursor-pointer"
-                  >
-                    Inspect Details
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(task)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-mint/50 hover:text-mint cursor-pointer"
-                  >
-                    {isCopied ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-mint" aria-hidden="true" />
-                        <span>Copied Command</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Copy CLI Approve Command</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </article>
-            );
+            const key = `${task.project}:${task.id}`;
+            const note = notes[key] ?? '';
+            const canDecide = Boolean(task.approval?.requestId) && Boolean(note.trim()) && savingId === null;
+            return <article key={key} className="rounded-xl border border-[#f97316]/25 bg-[#0e0c0d]/90 p-4">
+              <div className="font-mono text-xs text-[#fdba74]">{task.id}</div>
+              <h3 className="mt-2 text-sm font-semibold text-ink">{task.title}</h3>
+              <p className="mt-2 text-sm text-ink-soft">{task.approval?.reason || 'A decision is needed before work continues.'}</p>
+              <p className="mt-2 text-xs text-muted">Asked by {task.approval?.requestedBy || 'agent'}</p>
+              <label className="mt-4 block text-xs font-semibold text-ink-soft" htmlFor={`owner-note-${key}`}>
+                Your instruction or reason
+              </label>
+              <textarea id={`owner-note-${key}`} value={note} maxLength={2000} rows={3}
+                onChange={(event) => setNotes((prev) => ({ ...prev, [key]: event.target.value }))}
+                placeholder="Explain your decision so both agents understand it"
+                className="mt-1.5 w-full rounded-lg border border-line-strong bg-bg px-3 py-2 text-sm text-ink outline-none focus:border-mint" />
+              {!task.approval?.requestId && <p className="mt-2 text-xs text-amber">This older question must be answered in the agent chat.</p>}
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" onClick={() => void decide(task, true)} disabled={!canDecide}
+                  className="rounded-lg border border-mint/40 bg-mint/10 px-3 py-1.5 text-xs font-semibold text-mint disabled:opacity-40">Approve</button>
+                <button type="button" onClick={() => void decide(task, false)} disabled={!canDecide}
+                  className="rounded-lg border border-rose/40 bg-rose/10 px-3 py-1.5 text-xs font-semibold text-[#fda4af] disabled:opacity-40">Reject</button>
+                <button type="button" onClick={() => onInspect(task.id)}
+                  className="rounded-lg border border-line-strong px-3 py-1.5 text-xs font-semibold text-ink-soft hover:text-ink">View task</button>
+              </div>
+            </article>;
           })}
         </div>
       )}
-
       <div className="mt-3.5 inline-flex items-center gap-2 text-xs text-muted">
         <Lock className="h-3.5 w-3.5 text-[#fb923c]" aria-hidden="true" />
-        <span>Read-only view — approve changes using the CLI command above</span>
+        <span>Your answer is saved to the task record before agents continue.</span>
       </div>
     </section>
   );

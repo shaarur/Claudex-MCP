@@ -66,9 +66,9 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
           </div>
 
           <div className="mt-4 rounded-xl border border-line-teal bg-mint/[0.07] p-3.5 text-xs leading-relaxed text-ink-soft">
-            <strong className="text-mint">Read-only dashboard:</strong> This view displays task
-            progress, lock timers, and review verdicts without changing any project files. Use the
-            CLI commands shown inside approvals or task details whenever you want to take action.
+            <strong className="text-mint">Owner dashboard:</strong> This view displays task
+            progress and review results. You can answer a pending owner question here; project
+            files remain untouched. Other work still happens through the agent clients.
           </div>
         </div>
       </div>

@@ -3,6 +3,7 @@ import type { OverviewMetrics } from '../utils/dashboard';
 
 interface OverviewSectionProps {
   metrics: OverviewMetrics;
+  advanced: boolean;
   onJumpSection: (sectionId: string) => void;
   onFilterJump: (filter: HealthFilter) => void;
 }
@@ -30,33 +31,32 @@ function Sparkline({ value, maxRef, color }: { value: number; maxRef: number; co
   );
 }
 
-export function OverviewSection({ metrics, onJumpSection, onFilterJump }: OverviewSectionProps) {
+export function OverviewSection({ metrics, advanced, onJumpSection, onFilterJump }: OverviewSectionProps) {
   const taskScale = Math.max(1, metrics.totalTasks);
 
   return (
-    <section aria-label="Overview Metrics" className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.38fr)_minmax(0,1fr)]">
+    <section aria-label="Overview Metrics" className={`grid grid-cols-1 gap-5 ${advanced ? 'xl:grid-cols-[minmax(0,1.38fr)_minmax(0,1fr)]' : ''}`}>
       {/* Left: Queue Overview 2x2 KPI grid */}
       <div className="flex flex-col">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-ink">Queue Overview</h2>
+          <h2 className="text-sm font-semibold text-ink">Overview</h2>
           <span className="font-mono text-[11px] text-muted">
             {metrics.projectCount} {metrics.projectCount === 1 ? 'workspace' : 'workspaces'}
           </span>
         </div>
 
-        <div className="grid flex-1 grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <div className="grid flex-1 grid-cols-2 gap-3 sm:gap-3.5">
           <button
             type="button"
             onClick={() => onJumpSection('projects')}
             className="group flex min-h-[120px] flex-col justify-between rounded-2xl border border-[#94a3b8]/25 bg-gradient-to-br from-[#1b222a] to-[#11161b] p-5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-[#94a3b8]/55 cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-semibold text-ink">Active Projects</span>
-              <span className="font-mono text-[11px] text-[#cbd5e1]">Git</span>
+              <span className="text-[13px] font-semibold text-ink">Projects</span>
             </div>
             <div className="mt-3 flex items-end justify-between gap-3">
               <div className="flex flex-col gap-1.5 font-mono text-[11px] text-muted">
-                <span>{metrics.planLockedCount} plan locked</span>
+                <span>In the queue</span>
                 <Sparkline value={metrics.planLockedCount} maxRef={Math.max(1, metrics.projectCount)} color="#94a3b8" />
               </div>
               <span className="text-[40px] font-bold leading-none tracking-tight text-ink tabular-nums">
@@ -71,16 +71,16 @@ export function OverviewSection({ metrics, onJumpSection, onFilterJump }: Overvi
             className="group flex min-h-[120px] flex-col justify-between rounded-2xl border border-cyan/20 bg-gradient-to-br from-[#17253a] to-[#111820] p-5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-cyan/50 cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-semibold text-ink">In Progress</span>
+              <span className="text-[13px] font-semibold text-ink">Coding tasks</span>
               <span className="font-mono text-[11px] text-cyan">Worker</span>
             </div>
             <div className="mt-3 flex items-end justify-between gap-3">
               <div className="flex flex-col gap-1.5 font-mono text-[11px] text-muted">
-                <span>{metrics.inProgress > 0 ? 'Worker active' : 'No active tasks'}</span>
-                <Sparkline value={metrics.inProgress} maxRef={taskScale} color="#22d3ee" />
+                <span>{metrics.workerLeases} worker active</span>
+                <Sparkline value={metrics.workerLeases} maxRef={taskScale} color="#22d3ee" />
               </div>
               <span className="text-[40px] font-bold leading-none tracking-tight text-ink tabular-nums">
-                {metrics.inProgress}
+                {metrics.workerLeases}
               </span>
             </div>
           </button>
@@ -91,7 +91,7 @@ export function OverviewSection({ metrics, onJumpSection, onFilterJump }: Overvi
             className="group flex min-h-[120px] flex-col justify-between rounded-2xl border border-[#8b5cf6]/30 bg-gradient-to-br from-[#221a35] to-[#12151e] p-5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-[#8b5cf6]/55 cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-semibold text-ink">Awaiting Review</span>
+              <span className="text-[13px] font-semibold text-ink">For review</span>
               <span className="font-mono text-[11px] text-[#c4b5fd]">Reviewer</span>
             </div>
             <div className="mt-3 flex items-end justify-between gap-3">
@@ -130,10 +130,9 @@ export function OverviewSection({ metrics, onJumpSection, onFilterJump }: Overvi
       </div>
 
       {/* Right: Activity & Alerts 2 Tall Focus Cards */}
-      <div className="flex flex-col">
+      {advanced && <div className="hidden flex-col md:flex">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-ink">Activity &amp; Alerts</h2>
-          <span className="text-xs text-muted">Live task locks &amp; updates</span>
+          <h2 className="text-sm font-semibold text-ink">Live activity</h2>
         </div>
 
         <div className="grid flex-1 grid-cols-1 gap-3.5 sm:grid-cols-2">
@@ -146,14 +145,14 @@ export function OverviewSection({ metrics, onJumpSection, onFilterJump }: Overvi
               <div className="grid h-16 w-16 place-items-center rounded-2xl border border-[#facc15]/25 bg-[#facc15]/10 shadow-[0_10px_24px_rgba(250,204,21,0.14)]">
                 <img
                   src="/assets/icons/lock.png"
-                  alt="Active Locks"
+                  alt=""
                   className="h-[45px] w-[45px] object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.45)]"
                   referrerPolicy="no-referrer"
                 />
               </div>
-              <div className="mt-3.5 text-[15px] font-semibold text-ink">Active Locks</div>
+              <div className="mt-3.5 text-[15px] font-semibold text-ink">Agents working</div>
               <p className="mt-1 text-xs leading-relaxed text-muted">
-                Tasks currently being worked on or reviewed
+                Workers and reviewers active now
               </p>
             </div>
             <div className="mt-4 flex w-full items-end justify-between gap-2">
@@ -164,12 +163,6 @@ export function OverviewSection({ metrics, onJumpSection, onFilterJump }: Overvi
                 <div>
                   Worker: <strong className="text-[#fde047]">{metrics.workerLeases}</strong> · Rev:{' '}
                   <strong className="text-[#fde047]">{metrics.reviewerLeases}</strong>
-                </div>
-                <div>
-                  Next timeout:{' '}
-                  <strong className={metrics.hasExpiringSoonLease ? 'text-[#fb7185]' : 'text-[#fde047]'}>
-                    {metrics.earliestTTL}
-                  </strong>
                 </div>
               </div>
             </div>
@@ -184,14 +177,14 @@ export function OverviewSection({ metrics, onJumpSection, onFilterJump }: Overvi
               <div className="grid h-16 w-16 place-items-center rounded-2xl border border-rose/25 bg-rose/10 shadow-[0_10px_24px_rgba(244,63,94,0.16)]">
                 <img
                   src="/assets/icons/siren.png"
-                  alt="Pending Alerts"
+                  alt=""
                   className="h-[45px] w-[45px] object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.45)]"
                   referrerPolicy="no-referrer"
                 />
               </div>
-              <div className="mt-3.5 text-[15px] font-semibold text-ink">Pending Alerts</div>
+              <div className="mt-3.5 text-[15px] font-semibold text-ink">Review delivery</div>
               <p className="mt-1 text-xs leading-relaxed text-muted">
-                Review updates waiting or retrying
+                Updates waiting to reach the reviewer
               </p>
             </div>
             <div className="mt-4 flex w-full items-end justify-between gap-2">
@@ -205,14 +198,11 @@ export function OverviewSection({ metrics, onJumpSection, onFilterJump }: Overvi
                     {metrics.deadLetters}
                   </strong>
                 </div>
-                <div>
-                  Mode: <strong className="text-mint">Read-only</strong>
-                </div>
               </div>
             </div>
           </button>
         </div>
-      </div>
+      </div>}
     </section>
   );
 }

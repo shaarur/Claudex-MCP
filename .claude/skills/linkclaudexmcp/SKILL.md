@@ -1,42 +1,27 @@
 ---
 name: linkclaudexmcp
-description: Link a NEW chat to an existing Claudex MCP project as its worker (old worker chat was stopped). The Codex reviewer chat stays untouched. Use when the owner says link/attach/reconnect this chat to the project.
+description: Reconnect a worker chat to an existing Claudex project after the previous worker session stopped.
 arguments:
   - project
 ---
 
-# Link Claudex MCP
+# Reconnect a Claudex worker
 
-Attach THIS chat to the project's task queue as the new worker, after an old
-worker chat was stopped. Only the worker side changes — the Codex reviewer
-binding is never touched.
+Check `handoff_preflight`, `get_project_context` and `list_tasks` using the
+project's absolute Git root. A worker chat does not bind or replace the
+planner/reviewer. Report the current task and project state in one plain
+sentence, then continue the existing plan.
 
-## Step 0 — Guard
-If Claudex MCP tools are not available in this session, stop and tell the
-owner how to register the server; do nothing else.
+If an active worker lease belongs to another live session, wait. An expired
+lease requires owner confirmation that the old worker stopped; call
+`recover_task` with that confirmation, inspect Git state, and only then claim
+the task. Never infer that an expired lease stopped the old process.
 
-## Step 1 — Preflight
-Run `handoff_preflight` on `$project` (or the session's Git repo), then read
-the queue: use `get_handoff_status` only when a task exists (it errors
-without a task_id) — otherwise fall back to `list_tasks` /
-`get_project_context`. Report one line: Git state, binding state, and what
-is in the queue (in-progress tasks, leases, last verdict).
+If a ready task exists, claim it, work against its frozen criteria, commit,
+run `report_preflight`, call `submit_report`, then `wait_for_review`. On FAIL,
+follow the scoped repair prompt. On PASS, call `wait_for_task` again. If the
+queue is empty, call `wait_for_task` repeatedly; a timeout is not a stop
+request. Only the owner or an owner gate ends the ongoing work.
 
-## Step 2 — Link rules
-- **Worker link = nothing to bind.** This chat becomes the worker simply by
-  claiming leases. Do NOT run `auto_bind_codex_chat` / `bind_codex_thread` —
-  the reviewer binding belongs to the Codex chat and must stay as-is.
-- **Old lease still held?** Report who holds it. If it is a dead session and
-  the owner confirms, `recover_task` to take it over; otherwise wait.
-- **Pending instruction exists?** Tell the owner and ask: work it now, or
-  discard first (`/discardclaudexmcp`).
-
-## Step 3 — Standby (the turn NEVER ends here)
-- **Task available** → claim it, work, commit, `submit_report`, `wait_for_review`.
-- **Queue empty / project unbound** → do NOT write a final summary and do NOT
-  end your turn — an ended turn kills the session. Instead loop forever:
-  call `wait_for_task` (blocks server-side ~10 min, no model calls); on
-  `ready: true` claim the task and work it; on timeout, say one short line
-  "Standby — menunggu task dari planner..." and call `wait_for_task` again.
-  After PASS return to this standby. The session only ends on
-  `/stopclaudexmcp` or an owner gate.
+This standby loop keeps an open client turn, but cannot restart a closed app.
+After a client restart, inspect queue and Git state before resuming.

@@ -1,178 +1,70 @@
 # Claudex MCP
 
-<p align="center">
-  <img src="docs/images/dashboard-v15.jpeg" alt="Papan pemuka Claudex MCP" width="100%">
-</p>
+<p align="center"><img src="docs/images/dashboard-v16.png" alt="Dashboard Claudex MCP v1.6.0" width="100%"></p>
 
-<p align="center">
-  <a href="README.md">English</a> · <a href="README.ms.md">Bahasa Melayu</a> · <a href="README.id.md">Bahasa Indonesia</a>
-</p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ms.md">Bahasa Melayu</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
-**Penyelaras Handoff & Ulasan AI Agent** — pelayan MCP setempat yang menghubungkan
-agent kod AI anda dengan chat reviewer melalui queue tempatan yang tahan lama,
-dilengkapi papan pemuka read-only secara langsung.
+**Rancang · Kod · Semak · Ulang.** Claudex MCP menyelaraskan seorang planner/reviewer dan seorang coding worker melalui giliran tugasan setempat yang kekal. Owner beri rancangan sekali, ikuti kemajuan secara langsung dalam dashboard, dan buat keputusan apabila diperlukan.
 
-## Kenapa Claudex MCP wujud
+## Fungsi utama
 
-Kalau anda kerja dengan AI coding agent setiap hari, anda tahu rutinnya: agent
-edit kod, anda suruh dia report apa yang dia buat, anda tampal report tu ke chat
-lain untuk review, reviewer jumpa masalah, anda tampal balik feedbacknya...
-semuanya manual, dan semuanya bercampur dalam memori satu chat sampai context
-jadi "sup".
+- **Dua peranan untuk setiap projek Git.** Pilih planner/reviewer dan coding worker daripada Claude Code, Codex, GitHub Copilot CLI, Cursor atau OpenCode melalui sambungan MCP setempat.
+- **Rancangan yang tersimpan.** Rekod semua rancangan dan keputusan owner bersama sumbernya. Setiap tugasan menyimpan kriteria penerimaan dan salinan rancangan ketika tugasan dibuat.
+- **Semakan berdasarkan bukti.** Worker commit kod dan hantar laporan. Reviewer semak diff commit serta bukti yang tersedia, kemudian beri PASS, FAIL dengan arahan pembaikan khusus, atau minta keputusan owner.
+- **Dashboard mudah difahami.** Paparan Simple menunjukkan projek, kemajuan, tugasan siap dan keputusan yang ditunggu. Advanced memaparkan butiran teknikal. ID ringkas seperti `MEKO-PHASE-1-A7K2`.
+- **Standby dan sambung semula.** Giliran tugasan kekal walaupun klien tertutup. Worker yang masih bersambung boleh menunggu tugasan atau review tanpa panggilan model berulang.
 
-Claudex MCP buang kerja relau tu:
+## Mula guna
 
-- **Anda tak lagi jadi orang tengah.** Worker submit report terhadap commit Git
-  yang sebenar; reviewer baca diff yang benar-benar dicommit dan jawab PASS atau
-  FAIL dengan bukti. Tiada apa ditampal manual.
-- **Satu memori bersih untuk satu task.** Task tinggal dalam queue tempatan,
-  bukan dalam context chat. Memory session dah bertukar jadi sup? Buka chat
-  baharu dalam folder yang sama, standby, dan sambung dari titik kerja terakhir.
-- **Akauntabiliti sebenar.** Setiap verdict berasaskan diff yang dicommit, jejak
-  audit disimpan, dan lease lock pastikan dua agent takkan edit task yang sama
-  secara serentak.
-- **Pantau semua di satu tempat.** Papan pemuka read-only tunjuk setiap projek,
-  lock, verdict dan gerbang kelulusan — di desktop atau telefon anda.
+**Keperluan:** Git, Python 3.10+ dan dua sesi agent yang menyokong MCP setempat. Node.js 20.19+ atau 22.12+ hanya diperlukan untuk membina semula dashboard.
 
-Dibina untuk pasangan Claude Code (cc-haha) sebagai worker dan Codex Desktop
-sebagai reviewer — tapi queue-nya agent-agnostic.
+1. Pasang server:
 
-## Ciri-ciri
+   ```powershell
+   git clone https://github.com/shaarur/Claudex-MCP.git
+   cd Claudex-MCP
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
 
-- **Task board berkriteria terkunci** — planner kunci kriteria penerimaan dan
-  snapshot plan; worker claim lease dan report terhadap Git head.
-- **Ulasan berbukti sebenar** — reviewer baca diff committed sebenar dan
-  screenshot yang disemak sha256, kemudian pulangkan PASS / FAIL (baiki
-  terskop) / NEEDS_HUMAN.
-- **Papan pemuka read-only** — gambaran keseluruhan queue, lock, sejarah review
-  dan projek di `127.0.0.1:8766`, layout desktop dan mobile.
-- **Pantau dari telefon** — QR Tailsala satu klik, akses tailnet berkunci token.
-- **Skill operator (plugin Claude Code)** — `/claudexmcp` tanya apa yang anda
-  nak (menu chips), kemudian jalankan aliran betul: wait, resume, discard,
-  status, stop.
-- **Agent-agnostic** — berfungsi dengan mana-mana coding agent yang support MCP.
+2. Dalam **kedua-dua** klien agent, daftarkan server MCP jenis **stdio** bernama `claudex-mcp`. Tetapkan command kepada laluan mutlak `<Claudex-MCP>\.venv\Scripts\python.exe` dan argument kepada `<Claudex-MCP>\global_server.py`. Ganti `<Claudex-MCP>` dengan laluan sebenar repo ini. Kedua-dua klien mesti menggunakan komputer, profil pengguna dan persekitaran Python yang sama. Di macOS/Linux, gunakan `<Claudex-MCP>/.venv/bin/python`.
 
-## Cara ia berfungsi
+3. Buka **akar Git projek yang hendak dikerjakan** dalam kedua-dua sesi. Sertakan laluan mutlak projek itu dalam setiap panggilan MCP. Planner/reviewer panggil `handoff_preflight`, kemudian `configure_agents` dengan ID agent pilihan (`claude-code`, `codex`, `copilot-cli`, `cursor` atau `opencode`), rancangan penuh yang dipersetujui owner dan sumbernya. Semak rekod dengan `get_plan_ledger`.
 
-1. Planner cipta task dengan kriteria terkunci dan snapshot plan.
-2. Worker claim lease, edit kod dengan tool biasa, commit, dan submit report
-   terhadap Git head (pilihan: sertakan screenshot yang dicommit).
-3. Pelayan maklumkan chat reviewer yang terikat; reviewer baca diff sebenar dan
-   pulangkan PASS dengan bukti, atau FAIL dengan baiki terskop.
-4. `wait_for_review` / `wait_for_instruction` kekalkan worker tersedia tanpa
-   panggilan model; worker hanya berhenti pada hasil eksplisit atau gerbang owner.
+4. Planner cipta tugasan melalui `create_planned_task` dengan arahan, kriteria penerimaan dan fasa. Worker panggil `wait_for_task`, claim tugasan, tulis kod, commit, semak `report_preflight` dan panggil `submit_report`. Reviewer panggil `wait_for_review_task`, claim semakan, periksa `get_git_diff` dan bukti, kemudian panggil `submit_review`. Jika FAIL, worker baiki ikut arahan dan hantar semula. Jika PASS, worker kembali standby.
 
-## Pemasangan
+5. Lihat dashboard di [http://127.0.0.1:8766](http://127.0.0.1:8766). Ia bermula apabila server MCP bersambung. Untuk jalankan secara berasingan, guna `python service.py start`; semak dengan `python service.py status` dan hentikan dengan `python service.py stop`. Owner boleh jawab soalan tertunda dalam dashboard. `get_owner_report` menyediakan laporan kemajuan yang mudah dibaca serta laluan imej atau fail.
 
-Keperluan: Python 3.10+, Git, Node 18+ (hanya untuk bina semula dashboard).
-
-```powershell
-git clone https://github.com/shaarur/Claudex-MCP.git
-cd Claudex-MCP
-python -m pip install -r requirements.txt
-python -m unittest -q test_v2 test_evidence_review test_images test_global_wait test_queue test_setup test_dashboard test_instruction_wait test_service test_notification_delivery
-npm install && npx vite build   # frontend dashboard
-```
-
-Daftar pelayan dalam MCP client anda dengan
-`claudex-mcp` → `global_server.py` (stdio). Untuk projek baharu: buka Git root,
-ikat chat planner dengan `auto_bind_codex_chat` (atau `bind_codex_thread`),
-kemudian `create_task` dan `claim_task` sebagai worker.
-
-## Papan pemuka
-
-```powershell
-python service.py start     # diuruskan di 127.0.0.1:8766, buka browser sekali
-python service.py status
-python service.py backup    # zip keadaan queue
-python service.py stop      # stop eksplisit ialah satu-satunya cara ia padam
-```
-
-GET/HEAD sahaja, SQLite dibuka `mode=ro`, token lease disunting.
-Endpoint: `/api/queue`, `/api/diff` (diff yang direview), `/api/image`
-(screenshot report yang dicommit sahaja, disemak sha256) dan `/api/tailscale`
-(pengesanan Tailscale tempatan untuk QR telefon).
-
-## Pantau dari telefon (Tailscale)
-
-Pasang [Tailscale](https://tailscale.com/download) di PC dan telefon anda
-(akaun sama), kemudian klik ikon telefon di Topbar dashboard: ia kesan IP
-Tailscale setempat dan papar QR yang membuka `http://<ip-tailscale>:8766`
-di telefon anda. Klien tailnet mesti bawa token yang dicetak oleh
-`python service.py start`; loopback di PC tak perlu token.
-
-## Guna dengan agent lain
-
-Queue ini agent-agnostic: mana-mana MCP client boleh jadi worker atau planner —
-daftar pelayan dan panggil `create_task` / `claim_task` / `submit_report` /
-`submit_review` seperti biasa. Notifikasi chat dan auto-binding terbina untuk
-Codex Desktop melalui CLI `codex`; reviewer lain boleh poll queue secara manual
-(`get_task_status` / `get_git_diff` → `submit_review`).
-
-Agent yang boleh jadi worker (syarat: MCP client stdio + tool terminal dan
-edit fail — tiada integrasi khas diperlukan):
-
-| Agent | Jenis | MCP |
-|---|---|---|
-| Claude Code (cc-haha) | CLI | pasangan rujukan |
-| Cline | VS Code / JetBrains / CLI | ya (stdio) |
-| Roo Code | VS Code (fork Cline) | ya (stdio) |
-| OpenCode | CLI | ya (stdio) |
-| Cursor | IDE | ya |
-| Windsurf (Cascade) | IDE | ya (stdio) |
-| OpenHands | coding agent | ya |
-| Warp | CLI | ya |
-| GitHub Copilot agent | coding agent | ya |
-| Junie · Kiro · Trae AI | IDE agents | ya (didokumenkan) |
-
-Satu folder Git = satu task queue, diambil secara giliran: lease lock benarkan
-satu worker aktif per task, dan beberapa task boleh beratur — tapi kerjakan
-secara berurutan supaya keadaan kekal bersih.
-
-## Skill operator (plugin Claude Code)
-
-Pasang skill terbina dalam Claude Code:
+Plugin Claude Code dalam repo ini menyediakan skill worker dan reviewer. Jalankan dalam Claude Code:
 
 ```text
 /plugin marketplace add shaarur/Claudex-MCP
 /plugin install claudex-mcp-tools@claudex-mcp
 ```
 
-Kemudian taip `/claudexmcp` sahaja (atau sebut "run claudex") — ia tanya apa
-yang anda nak dengan menu boleh klik dan jalankan aliran betul:
+Selepas itu guna `/claudexmcp` untuk worker atau `/reviewclaudexmcp` untuk reviewer. Daftarkan server MCP secara berasingan seperti langkah di atas.
 
-| Arahan | Fungsi |
-|---|---|
-| `/claudexmcp` | Tanya mod (menu chips: wait / run / discard / stop) |
-| `/waitclaudexmcp` | Mula worker dan standby untuk arahan baharu |
-| `/runclaudexmcp` | Sambung task yang berhenti separuh jalan |
-| `/discardclaudexmcp` | Buang arahan lama, kemudian standby |
-| `/statusclaudexmcp` | Laporan status read-only (worker, lease, verdict, dashboard) |
-| `/stopclaudexmcp` | Matikan worker & dashboard serta-merta |
+## Aliran kerja
 
-## Model keselamatan
+```text
+Rancangan dan keputusan owner
+             ↓
+Planner/reviewer → tugasan dengan kriteria tetap
+             ↓
+Coding worker → commit Git + laporan + bukti
+             ↓
+Planner/reviewer → PASS / FAIL / keputusan owner
+             ↓
+Dashboard + laporan owner; worker tunggu tugasan baharu
+```
 
-- Pelayan tidak pernah edit fail projek; worker yang buat, melalui tool sendiri.
-- Tulisan terhad kepada queue di `%LOCALAPPDATA%\cc-handoff\projects`.
-- Tulisan Git: hanya baseline commit kosong dalam `prepare_project` (opt-in eksplisit).
-- Reviewer nampak diff yang dicommit dan screenshot disemak sha256; tiada lain.
-- Notifikasi ke thread Codex yang terikat melalui CLI `codex`; binding yang
-  kabur ditolak, tidak pernah diteka.
-- Akses klien dikawal kepada loopback dan tailnet (100.64/10) dengan token
-  untuk klien tailnet; lain semua ditolak, dan Host header bukan-IP ditolak.
+Reviewer boleh melihat screenshot PNG/JPEG yang sudah di-commit. Bukti MP4, WebM, PDF dan TXT disertakan sebagai laluan fail dalam Git; reviewer perlu membukanya dengan tool yang sesuai sebelum mengatakan bahan itu telah disemak. Hanya reviewer Codex yang diikat pada chat boleh menerima notifikasi push; klien lain memeriksa giliran tugasan. Standby tidak dapat mengekalkan aplikasi agent yang sudah keluar. Selepas sambung semula, semak giliran tugasan dan keadaan Git; lease worker yang tamat memerlukan pengesahan owner sebelum diambil alih.
 
-## Dokumentasi
+Data tugasan dan rancangan disimpan setempat di `%LOCALAPPDATA%\cc-handoff\projects` pada Windows. Jangan commit database runtime, cache atau konfigurasi setempat.
 
-- `CLAUDEX-HANDOVER.md` — seni bina, peta kod, validasi, sempadan operasi.
-- `CHAT-HANDOFF.md` — aliran operasi (prompt worker, pemulihan, bukti).
+## Keluaran dan rujukan
 
-## Versi
-
-`VERSION` menyimpan versi keluaran; hook pre-commit setempat naikkan nombor
-patch pada setiap commit projek (aktifkan dengan
-`git config --local core.hooksPath .githooks`). Tag `v*` auto-terbitkan
-GitHub Release dengan mesej tag sebagai nota.
-
-## Lesen
-
-[MIT](LICENSE)
+- [Changelog v1.6.0](CHANGELOG.md)
+- [Sokongan agent dan sesi](docs/AGENT-SUPPORT.md)
+- [Skop v1.6.0 yang diluluskan owner](docs/OWNER-PLAN-1.6.md)
+- [Lesen MIT](LICENSE)

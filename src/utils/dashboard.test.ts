@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { INITIAL_TASKS, PROJECTS, EVENTS, NAV_SECTIONS } from '../data/dashboardData';
+import { NAV_SECTIONS } from '../data/dashboardData';
+import { INITIAL_TASKS, PROJECTS, EVENTS } from './dashboard.fixtures';
 import {
   deriveProjectName,
   mapDeliveryStatus,
@@ -168,7 +169,7 @@ describe('fromQueue mapper', () => {
   test('maps queue statuses accurately including fresh vs rework INSTRUCTION_READY', () => {
     expect(mapQueueStatus('PASSED')).toBe('PASS');
     expect(mapQueueStatus('READY_FOR_REVIEW')).toBe('AWAITING_REVIEW');
-    expect(mapQueueStatus('IN_REVIEW')).toBe('IN_PROGRESS');
+    expect(mapQueueStatus('IN_REVIEW')).toBe('AWAITING_REVIEW');
     expect(mapQueueStatus('IN_PROGRESS')).toBe('IN_PROGRESS');
     expect(mapQueueStatus('AWAITING_HUMAN_APPROVAL')).toBe('PENDING_APPROVAL');
     expect(mapQueueStatus('NEEDS_HUMAN')).toBe('BLOCKED');
@@ -204,6 +205,7 @@ describe('fromQueue mapper', () => {
         projects: [
           {
             key: '9f8e7d6c5b4a3210',
+            projectName: 'Meko',
             planTitle: 'Secure SQLite Dashboard Integration',
             branch: 'main',
             head: 'abc1234',
@@ -220,6 +222,7 @@ describe('fromQueue mapper', () => {
             status: 'IN_REVIEW',
             leaseHolder: 'reviewer',
             leaseUntil: '2026-12-22T12:02:00Z',
+            lastHeartbeatAt: '2026-12-22T11:59:30Z',
             deliveryStatus: 'acknowledged',
             deliveryAttempts: 1,
             deliveryMaxAttempts: 3,
@@ -250,11 +253,12 @@ describe('fromQueue mapper', () => {
       now,
     );
 
-    expect(mapped.projects[0].name).toBe('Secure SQLite Dashboard Integration');
-    expect(mapped.tasks[0].status).toBe('IN_PROGRESS');
+    expect(mapped.projects[0].name).toBe('Meko');
+    expect(mapped.tasks[0].status).toBe('AWAITING_REVIEW');
     expect(mapped.tasks[0].leaseHolder).toBe('Reviewer');
     expect(mapped.tasks[0].ttlSec).toBe(120);
     expect(mapped.tasks[0].leaseTtlKnown).toBe(true);
+    expect(mapped.tasks[0].lastHeartbeatAt).toBe('2026-12-22T11:59:30Z');
     expect(mapped.tasks[0].delivery).toBe('DELIVERED');
 
     expect(mapped.tasks[1].status).toBe('PENDING');

@@ -101,17 +101,21 @@ class QueueTests(unittest.TestCase):
         with self.assertRaises(QueueError):
             self.q.review(r['lease_token'], r['report_id'], 'FAIL', {}, 'old')
 
-    def test_expired_writer_requeues_not_needs_human(self):
+    def test_expired_writer_requires_owner_confirmation(self):
         self.worker()
         self.now += 14401
         self.q.recover()
-        self.assertEqual(self.q.status()['status'], 'INSTRUCTION_READY')
+        self.assertEqual(self.q.status()['status'], 'NEEDS_HUMAN')
+        self.assertIsNone(self.q.claim('worker', 'new-worker'))
+        self.assertEqual(self.q.resume_stopped_worker('Owner confirmed old session stopped')['status'], 'INSTRUCTION_READY')
         self.assertTrue(self.worker())
 
     def test_heartbeat_extends_only_current_lease(self):
         w = self.worker()
+        first_signal = self.q.status()['last_heartbeat_at']
         self.now += 200
         self.q.heartbeat(w['lease_token'])
+        self.assertEqual(self.q.status()['last_heartbeat_at'], first_signal + 200)
         self.now += 200
         self.q.recover()
         self.assertEqual(self.q.status()['status'], 'IN_PROGRESS')
@@ -128,6 +132,8 @@ class QueueTests(unittest.TestCase):
         self.q.review(r['lease_token'], r['report_id'], 'PASS',
                       {'correct output': 'checked', 'docstring': 'checked'}, '')
         self.assertEqual(self.q.status()['status'], 'AWAITING_HUMAN_APPROVAL')
+        self.assertTrue(self.q.status()['approval_request_id'])
+        self.assertIn('Protected changes', self.q.status()['approval_reason'])
         self.q.human_decision(True, 'Reviewed locally')
         self.assertEqual(self.q.status()['status'], 'PASSED')
 

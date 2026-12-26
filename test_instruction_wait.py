@@ -146,13 +146,15 @@ class InstructionWaitTests(unittest.TestCase):
         self.q.human_decision(True, 'Owner approved')
         self.assertEqual(self.q.instruction_status()['status'], 'INSTRUCTION_READY')
 
-    def test_expired_writer_requeues_for_new_worker(self):
+    def test_expired_writer_waits_for_owner_before_new_worker(self):
         self.assertTrue(self.q.claim('worker', 'worker'))
         self.now[0] += 14401
         self.q.recover()
         view = self.q.instruction_status()
-        self.assertEqual(view['status'], 'INSTRUCTION_READY')
-        self.assertIn('resubmit for Codex review', self.q.status()['next_prompt'])
+        self.assertEqual(view['status'], 'NEEDS_HUMAN')
+        self.assertIn('resubmit for review', self.q.status()['next_prompt'])
+        self.assertIsNone(self.q.claim('worker', 'second-worker'))
+        self.q.resume_stopped_worker('Owner verified the old writer stopped')
         self.assertTrue(self.q.claim('worker', 'second-worker'))
 
 

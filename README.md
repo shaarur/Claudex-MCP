@@ -1,193 +1,70 @@
 # Claudex MCP
 
-<p align="center">
-  <img src="docs/images/dashboard-v15.jpeg" alt="Claudex MCP dashboard" width="100%">
-</p>
+<p align="center"><img src="docs/images/dashboard-v16.png" alt="Claudex MCP v1.6.0 dashboard" width="100%"></p>
 
-<p align="center">
-  <a href="README.md">English</a> · <a href="README.ms.md">Bahasa Melayu</a> · <a href="README.id.md">Bahasa Indonesia</a>
-</p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ms.md">Bahasa Melayu</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
-**AI Agent Handoff & Review Coordinator** — a local MCP server that connects
-your AI coding agents with a reviewer chat through a durable local queue,
-with a live read-only dashboard.
+**Plan · Code · Review · Repeat.** Claudex MCP coordinates a planner/reviewer and a coding worker through a durable local task queue. The owner gives the plan once, follows progress in a live dashboard, and steps in when a decision is needed.
 
-## Why Claudex MCP exists
+## What you get
 
-If you work with AI coding agents every day, you know the routine: the agent
-edits code, you ask it to report what it did, you paste that report to another
-chat for review, the reviewer finds problems, you paste the feedback back...
-all by hand, all mixed into one chat's memory until context turns to soup.
+- **Two clear roles.** Select a planner/reviewer and a coding worker per Git project. Both roles can use Claude Code, Codex, GitHub Copilot CLI, Cursor, or OpenCode through local MCP connections.
+- **A plan that survives chat sessions.** Record the owner's approved plan and later decisions with their sources. Every task freezes its own criteria and plan snapshot.
+- **A verifiable review loop.** The worker commits code and submits a report; the reviewer examines the committed diff and available evidence, then returns PASS, FAIL with a focused repair request, or an owner decision request.
+- **An owner-friendly dashboard.** Simple view shows projects, progress, completed work, and decisions. Advanced view exposes technical details. Tasks use short IDs such as `MEKO-PHASE-1-A7K2`.
+- **Standby and recovery.** Queue state persists across client exits. A connected worker can wait for new work or review without repeated model calls.
 
-Claudex MCP removes that relay work:
+## Quick start
 
-- **You stop being the messenger.** The worker submits its report against a
-  real Git commit; the reviewer reads the actual committed diff and answers
-  PASS or FAIL with evidence. Nothing is relayed by hand.
-- **One clean memory per task.** Tasks live in a local queue, not in a chat's
-  context. Started a session and its memory is a mess? Open a new chat in the
-  same folder, stand by, and continue where the work left off.
-- **Real accountability.** Every verdict is grounded in the committed diff,
-  the audit trail is kept, and lease locks mean no two agents ever edit the
-  same task at once.
-- **You watch everything in one place.** A read-only dashboard shows every
-  project, lock, verdict and approval gate — on your desktop or your phone.
+**Requirements:** Git, Python 3.10+, and two local MCP-capable agent sessions. Node.js 20.19+ or 22.12+ is needed only if you rebuild the dashboard.
 
-It was built for the pairing of Claude Code (cc-haha) as the worker and Codex
-Desktop as the reviewer — but the queue is agent-agnostic.
+1. Install the server:
 
-<p align="center">
-  <img src="docs/images/flow-agents.jpeg" alt="Claudex MCP architecture" width="100%">
-</p>
+   ```powershell
+   git clone https://github.com/shaarur/Claudex-MCP.git
+   cd Claudex-MCP
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
 
-## Features
+2. In **each** chosen agent client, register a local **stdio MCP server** named `claudex-mcp`. Set its command to the absolute path of `<Claudex-MCP>\.venv\Scripts\python.exe` and its argument to the absolute path of `<Claudex-MCP>\global_server.py`. Use the same machine, user profile, and Python environment for both clients. Replace `<Claudex-MCP>` with your actual checkout path. On macOS/Linux, use `<Claudex-MCP>/.venv/bin/python`.
 
-- **Task board with frozen criteria** — the planner locks acceptance criteria
-  and a plan snapshot; the worker claims a lease and reports against a Git head.
-- **Real evidence review** — reviewers read the actual committed diff and
-  sha256-verified screenshots, then return PASS / FAIL (scoped repair) /
-  NEEDS_HUMAN.
-- **Read-only dashboard** — queue overview, locks, review history and projects
-  on `127.0.0.1:8766`, desktop and mobile layouts.
-- **Monitor from your phone** — Tailscale QR in one click, with token-gated
-  tailnet access.
-- **Operator skills (Claude Code plugin)** — `/claudexmcp` asks what you want
-  (chips menu), then runs the right flow: wait, resume, discard, status, stop.
-- **Agent-agnostic** — works with any MCP-capable coding agent.
+3. Open the **Git root of the project you want to build** in both agent sessions. Give every MCP call that project's absolute path. The planner/reviewer calls `handoff_preflight`, then `configure_agents` with the chosen agent IDs (`claude-code`, `codex`, `copilot-cli`, `cursor`, or `opencode`), the full owner-approved plan, and its source. Call `get_plan_ledger` to check recorded decisions.
 
-<p align="center">
-  <img src="docs/images/plugin-menu.jpeg" alt="Claudex MCP plugin menu" width="100%">
-</p>
+4. The planner creates work with `create_planned_task` (instruction, acceptance criteria, and phase). The worker calls `wait_for_task`, claims the task, codes, commits, checks `report_preflight`, and calls `submit_report`. The reviewer calls `wait_for_review_task`, claims the review, checks `get_git_diff` and evidence, and calls `submit_review`. On FAIL, the worker follows the returned repair instructions and resubmits. On PASS, it returns to standby.
 
-## How it works
+5. View the dashboard at [http://127.0.0.1:8766](http://127.0.0.1:8766). It starts when the MCP server connects. To run it separately, use `python service.py start`; check with `python service.py status`, and stop with `python service.py stop`. The dashboard's owner inbox records answers to pending questions. `get_owner_report` provides a readable progress report and image or file paths.
 
-1. The planner creates a task with frozen acceptance criteria and a plan snapshot.
-2. The worker claims a lease, edits code with its normal tools, commits, and
-   submits a report against a Git head (optionally with committed screenshots).
-3. The server notifies the bound reviewer chat; the reviewer reads the real
-   committed diff and returns PASS with evidence, or FAIL with a scoped repair.
-4. `wait_for_review` / `wait_for_instruction` keep the worker available without
-   model calls; the worker stops only on explicit outcomes or owner gates.
-
-<p align="center">
-  <img src="docs/images/handoff-chats.jpeg" alt="Worker and reviewer chat handoff" width="100%">
-</p>
-
-## Install
-
-Requirements: Python 3.10+, Git, Node 18+ (only to rebuild the dashboard).
-
-```powershell
-git clone https://github.com/shaarur/Claudex-MCP.git
-cd Claudex-MCP
-python -m pip install -r requirements.txt
-python -m unittest -q test_v2 test_evidence_review test_images test_global_wait test_queue test_setup test_dashboard test_instruction_wait test_service test_notification_delivery
-npm install && npx vite build   # dashboard frontend
-```
-
-Register the server in your MCP client with
-`claudex-mcp` → `global_server.py` (stdio). For a new project: open the Git
-root, bind the planner chat with `auto_bind_codex_chat` (or `bind_codex_thread`),
-then `create_task` and `claim_task` as worker.
-
-## Dashboard
-
-```powershell
-python service.py start     # managed on 127.0.0.1:8766, opens the browser once
-python service.py status
-python service.py backup    # zip the queue state
-python service.py stop      # explicit stop is the only way it goes down
-```
-
-GET/HEAD only, SQLite opened `mode=ro`, lease tokens redacted.
-Endpoints: `/api/queue`, `/api/diff` (the reviewed diff), `/api/image`
-(committed report screenshots only, sha256-checked against the stored report)
-and `/api/tailscale` (local Tailscale detection for the phone QR).
-
-## Monitor from your phone (Tailscale)
-
-Install [Tailscale](https://tailscale.com/download) on the PC and your phone
-(same account), then click the phone icon in the dashboard Topbar: it detects
-the local Tailscale IP and shows a QR code that opens
-`http://<tailscale-ip>:8766` on your phone. Tailnet clients must present the
-token printed by `python service.py start`; loopback on the PC needs no token.
-
-<p align="center">
-  <img src="docs/images/tailscale-qr-mobile.jpeg" alt="Tailscale QR phone monitoring" width="100%">
-</p>
-
-## Using with other agents
-
-The queue is agent-agnostic: any MCP client can act as the worker or the
-planner — register the server and call `create_task` / `claim_task` /
-`submit_report` / `submit_review` as usual. Built-in chat notification and
-auto-binding target Codex Desktop via the `codex` CLI; with other reviewers,
-poll the queue manually (`get_task_status` / `get_git_diff` → `submit_review`).
-
-Coding agents that work as the worker (requirement: a stdio MCP client plus
-terminal and file-edit tools — no special integration needed):
-
-| Agent | Type | MCP |
-|---|---|---|
-| Claude Code (cc-haha) | CLI | the reference pairing |
-| Cline | VS Code / JetBrains / CLI | yes (stdio) |
-| Roo Code | VS Code (Cline fork) | yes (stdio) |
-| OpenCode | CLI | yes (stdio) |
-| Cursor | IDE | yes |
-| Windsurf (Cascade) | IDE | yes (stdio) |
-| OpenHands | coding agent | yes |
-| Warp | CLI | yes |
-| GitHub Copilot agent | coding agent | yes |
-| Junie · Kiro · Trae AI | IDE agents | yes (documented) |
-
-One Git folder = one task queue, taken in turns: lease locks allow one active
-worker per task, and several tasks can queue up — but work them sequentially
-to keep state clean.
-
-## Operator skills (Claude Code plugin)
-
-Install the bundled skills into Claude Code:
+The bundled Claude Code plugin adds worker and reviewer skills. In Claude Code, run:
 
 ```text
 /plugin marketplace add shaarur/Claudex-MCP
 /plugin install claudex-mcp-tools@claudex-mcp
 ```
 
-Then just type `/claudexmcp` (or say "run claudex") — it asks what you want
-with a clickable menu and runs the right flow:
+Then use `/claudexmcp` for worker operations or `/reviewclaudexmcp` for reviewer operations. Register the MCP server separately as described above.
 
-| Command | What it does |
-|---|---|
-| `/claudexmcp` | Asks the mode (chips menu: wait / run / discard / stop) |
-| `/waitclaudexmcp` | Start the worker and stand by for new instructions |
-| `/runclaudexmcp` | Continue a task that stopped mid-run |
-| `/discardclaudexmcp` | Delete the old instruction, then stand by |
-| `/statusclaudexmcp` | Read-only status report (worker, lease, verdict, dashboard) |
-| `/stopclaudexmcp` | Shut down the worker & dashboard immediately |
+## How the handoff works
 
-## Security model
+```text
+Owner plan and decisions
+         ↓
+Planner/reviewer → planned task with frozen criteria
+         ↓
+Coding worker → Git commit + report + evidence
+         ↓
+Planner/reviewer → PASS / FAIL / owner decision
+         ↓
+Owner dashboard + readable report; worker waits for the next task
+```
 
-- The server never edits project files; the worker does, through its own tools.
-- Writes are confined to the queue under `%LOCALAPPDATA%\cc-handoff\projects`.
-- Git writes: only an empty baseline commit in `prepare_project` (explicit opt-in).
-- Reviewers see the committed diff and sha256-verified screenshots; nothing else.
-- Notifications go to the bound Codex thread via the `codex` CLI; ambiguous
-  bindings are refused, never guessed.
-- Client access is gated to loopback plus the tailnet (100.64/10) with a token
-  for tailnet clients; everything else is refused, and non-IP Host headers are
-  rejected.
+The reviewer can inspect committed PNG/JPEG screenshots. MP4, WebM, PDF, and TXT evidence is attached by committed path and must be opened with a suitable tool before claiming it was reviewed. Only a reviewer bound to a Codex chat can receive a push alert; other clients poll the queue. Standby cannot keep an agent app alive after that app exits. Reconnect, inspect queue and Git state, then resume; an expired worker lease requires owner confirmation before takeover.
 
-## Docs
+Queue and plan data are stored locally under `%LOCALAPPDATA%\cc-handoff\projects` on Windows. Keep runtime state, caches, and local configuration out of Git.
 
-- `CLAUDEX-HANDOVER.md` — architecture, code map, validation, operating boundaries.
-- `CHAT-HANDOFF.md` — the operational workflow (worker prompt, recovery, evidence).
+## Release and documentation
 
-## Version
-
-`VERSION` holds the release version; a local pre-commit hook bumps the patch
-number on project commits (enable with `git config --local core.hooksPath .githooks`).
-Tags `v*` auto-publish a GitHub Release with the tag message as notes.
-
-## License
-
-[MIT](LICENSE)
+- [v1.6.0 changelog](CHANGELOG.md)
+- [Agent support and session behavior](docs/AGENT-SUPPORT.md)
+- [Owner-approved v1.6.0 scope](docs/OWNER-PLAN-1.6.md)
+- [MIT license](LICENSE)

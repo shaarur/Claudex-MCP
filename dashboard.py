@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Read-only Claudex MCP Dashboard HTTP server (Python stdlib only).
+"""Claudex MCP Dashboard HTTP server (Python stdlib only).
 
-Serves the pre-built React SPA from ``dist/`` and exposes a single read-only
-JSON endpoint ``GET /api/queue`` backed by SQLite (``mode=ro``) and
+Serves the pre-built React SPA from ``dist/`` and exposes read-only queue,
+diff and image endpoints, plus one guarded owner-decision endpoint. Queue
+reads use SQLite (``mode=ro``) and
 ``codex-binding.json`` under ``%LOCALAPPDATA%\\cc-handoff\\projects`` (or
 ``$CLAUDEX_PROJECTS_DIR`` / XDG data dir on POSIX).
 
 Security invariants:
 - Binds strictly to loopback (``127.0.0.1`` by default; rejects non-loopback).
 - Checks both client IP (loopback) and ``Host`` header (DNS-rebinding defense).
-- Allows ``GET`` and ``HEAD`` only; no write endpoints or model calls.
+- Queue reads stay read-only; one owner-decision endpoint writes only a
+  confirmed pending approval with same-origin and CSRF checks.
 - Opens every SQLite database strictly in read-only mode (``mode=ro`` +
   ``PRAGMA query_only = ON``).
 - Enforces strict path containment when serving static assets from ``dist/``
@@ -39,6 +41,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+from queue_core import Queue, QueueError
+from plan_ledger import append_plan_entry
 
 DEFAULT_HOST = "0.0.0.0"  # wildcard bind; _check_access still gates clients to loopback + tailnet
 DEFAULT_PORT = 8765
@@ -731,7 +736,7 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
                             row_get(d, "status", "state", default="UNKNOWN")
                         ).strip().upper()
                         lease_holder = row_get(
-                            d, "lease_holder", "leaseHolder", "owner", "assignee", "locked_by"
+                            d, "lease_owner", "lease_holder", "leaseHolder", "owner", "assignee", "locked_by"
                         )
                         lease_until = row_get(
                             d, "lease_until", "leaseUntil", "lease_expires_at", "expires_at"
@@ -825,6 +830,10 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
                         )
                         if not isinstance(approval_raw, dict):
                             approval_raw = None
+                        if approval_raw is None and status == "AWAITING_HUMAN_APPROVAL":
+                            approval_raw = {"reason": str(d.get("approval_reason") or "Owner decision needed"),
+                                            "requestedBy": "Reviewer" if d.get("approval_resume_state") == "READY_FOR_REVIEW" else "System",
+                                            "requestId": d.get("approval_request_id")}
 
                         task_plan_title = str(
                             row_get(d, "plan_title", "planTitle", default=meta.get("plan_title", ""))
@@ -841,6 +850,7 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
                                 "rework": rework_flag,
                                 "leaseHolder": str(lease_holder).strip() if lease_holder else None,
                                 "leaseUntil": str(lease_until).strip() if lease_until is not None and str(lease_until).strip() else None,
+                                "lastHeartbeatAt": str(d.get("last_heartbeat_at")) if d.get("last_heartbeat_at") else None,
                                 "leaseTtlMax": lease_ttl_max,
                                 "deliveryStatus": delivery_status or "unknown",
                                 "deliveryAttempts": delivery_attempts,
@@ -863,9 +873,10 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
                                         ),
                                     )
                                 ),
-                                "summary": short_text(
-                                    row_get(d, "summary", "description", "instruction",
-                                            default=report.get("summary", ""))),
+                                "summary": str(report.get("summary") or row_get(
+                                    d, "summary", "description", "instruction", default="")).strip()[:4000],
+                                "checks": str(report.get("checks") or "").strip()[:4000],
+                                "reviewEvidence": meta.get("review", {}).get("evidence", {}) if isinstance(meta.get("review"), dict) else {},
                                 "approval": approval_raw,
                                 "criteria": task_criteria,
                                 "diffSnippet": diff_lines,
@@ -881,6 +892,7 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
                                 "updatedAt": str(row_get(d, "updated_at", "updatedAt", "created_at", default="")) or None,
                                 "hasReport": bool(report.get("base") and report.get("head")),
                                 "screenshotPaths": [i.get("path") for i in report.get("images", []) if i.get("path")],
+                                "evidencePaths": report.get("evidence_files", []),
                                 "failureCount": to_int_or_none(meta.get("failure_count")) or 0,
                                 "recoveries": to_int_or_none(meta.get("recovery_count")) or 0,
                                 "previousHead": (meta.get("previous_head") or "")[:12] or None,
@@ -895,6 +907,7 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
         projects.append(
             {
                 "key": project_key,
+                "projectName": Path(str((read_json_safe(project_dir / "project.json", projects_dir) or {}).get("root") or "")).name or None,
                 "planTitle": project_plan_title,
                 "description": binding_info["description"],
                 "branch": binding_info["branch"],
@@ -902,6 +915,8 @@ def collect_queue_snapshot(projects_dir: Path) -> dict[str, Any]:
                 "bindingState": binding_info["bindingState"],
                 "bindingCode": binding_info["bindingCode"],
                 "criteriaLocked": binding_info["criteriaLocked"],
+                "reviewerAgent": binding_info["raw"].get("reviewer_agent") or ("codex" if binding_info["raw"].get("thread_id") else None),
+                "workerAgent": binding_info["raw"].get("worker_agent"),
                 "hasDatabase": project_has_db,
             }
         )
@@ -1068,6 +1083,7 @@ def task_image(projects_dir: Path, project_key: str, task_id: str, name: str) ->
 
 def make_handler(projects_dir: Path, dist_dir: Path):
     dist_resolved = dist_dir.resolve(strict=False)
+    csrf_token = secrets.token_urlsafe(32)
 
     class DashboardHandler(BaseHTTPRequestHandler):
         server_version = "ClaudexDashboard/1.0"
@@ -1177,6 +1193,10 @@ def make_handler(projects_dir: Path, dist_dir: Path):
                 self._send_json(HTTPStatus.OK, snapshot, head_only=head_only)
                 return
 
+            if clean_path == "/api/owner-session":
+                self._send_json(HTTPStatus.OK, {"csrf": csrf_token}, head_only=head_only)
+                return
+
             if clean_path == "/api/diff":
                 query = parse_qs(parsed.query or "")
                 payload = task_diff(projects_dir, query.get("project", [""])[0],
@@ -1251,7 +1271,7 @@ def make_handler(projects_dir: Path, dist_dir: Path):
             self._handle_read(head_only=True)
 
         def _method_not_allowed(self) -> None:
-            body = b'{"error":"Read-only server: GET and HEAD only"}'
+            body = b'{"error":"This endpoint supports GET and HEAD only"}'
             self.send_response(HTTPStatus.METHOD_NOT_ALLOWED.value)
             self.send_header("Allow", "GET, HEAD")
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1261,7 +1281,75 @@ def make_handler(projects_dir: Path, dist_dir: Path):
             self.wfile.write(body)
 
         def do_POST(self) -> None:
-            self._method_not_allowed()
+            if not self._check_access(False):
+                return
+            if urlsplit(self.path).path != "/api/owner-decision":
+                self._method_not_allowed()
+                return
+            host = self.headers.get("Host", "")
+            origin = self.headers.get("Origin", "")
+            allowed_origin = f"http://{host}"
+            dev_origin = os.environ.get("CLAUDEX_DASHBOARD_DEV_ORIGIN", "")
+            if origin not in (allowed_origin, dev_origin) or not origin:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Same-origin request required"})
+                return
+            if not token_ok(self.headers.get("X-Claudex-CSRF"), csrf_token):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Owner session token required"})
+                return
+            if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "JSON required"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            if length < 2 or length > 4096:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid decision size"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length))
+                project_key = body["project"]
+                task_id = body["task"]
+                request_id = body["requestId"]
+                choice = body["choice"]
+                note = body["note"]
+                if (not isinstance(project_key, str) or not re.fullmatch(r"[a-f0-9]{64}", project_key)
+                        or not isinstance(task_id, str) or not 1 <= len(task_id) <= 100
+                        or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)
+                        or choice not in ("approve", "reject") or not isinstance(note, str)
+                        or not 1 <= len(note.strip()) <= 2000):
+                    raise ValueError("Invalid owner decision")
+                folder = (projects_dir / project_key).resolve(strict=True)
+                if not is_within(projects_dir.resolve(), folder):
+                    raise ValueError("Invalid project")
+                db_path = folder / (hashlib.sha256(task_id.encode()).hexdigest() + ".db")
+                if db_path.is_symlink() or not db_path.is_file():
+                    raise ValueError("Task not found")
+                queue = Queue(db_path)
+                current = queue.status()
+                if not current or current.get("phase_id") != task_id:
+                    raise ValueError("Task not found")
+                prior = current.get("owner_decision") or {}
+                if prior.get("request_id") == request_id:
+                    if prior.get("approved") != (choice == "approve") or prior.get("note") != note.strip():
+                        raise ValueError("This question has already been answered differently")
+                    result = current
+                else:
+                    result = queue.human_decision(choice == "approve", note.strip(), request_id)
+            except (KeyError, TypeError, ValueError, UnicodeError, OSError, sqlite3.Error) as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)[:200]})
+                return
+            try:
+                append_plan_entry(folder,
+                                  f"Task {task_id}: owner {'approved' if choice == 'approve' else 'rejected'} the request "
+                                  f"'{current.get('approval_reason', '')}'. Owner note: {note.strip()}",
+                                  f"Dashboard owner decision for {task_id}",
+                                  decision_key=f"owner:{task_id}:{request_id}")
+                plan_recorded = True
+            except (ValueError, OSError, json.JSONDecodeError):
+                plan_recorded = False
+            self._send_json(HTTPStatus.OK, {"saved": True, "status": result["status"],
+                                            "planRecorded": plan_recorded})
 
         def do_PUT(self) -> None:
             self._method_not_allowed()
@@ -1280,7 +1368,7 @@ def make_handler(projects_dir: Path, dist_dir: Path):
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Serve the read-only Claudex MCP Dashboard on loopback."
+        description="Serve the Claudex MCP Dashboard with a guarded owner decision inbox."
     )
     parser.add_argument(
         "--host",
@@ -1322,7 +1410,7 @@ def main(argv: list[str] | None = None) -> int:
     handler = make_handler(projects_dir=projects_dir, dist_dir=dist_dir)
     server = ThreadingHTTPServer((args.host, args.port), handler)
     bound_host, bound_port = server.server_address[0], server.server_address[1]
-    print(f"Claudex Dashboard (read-only) listening at http://{bound_host}:{bound_port}", flush=True)
+    print(f"Claudex Dashboard listening at http://{bound_host}:{bound_port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
