@@ -2,7 +2,7 @@
 
 **AI Agent Handoff & Review Coordinator**
 
-<p align="center"><img src="docs/images/promo-hero.jpeg" alt="Claudex MCP v1.6.0 — planner, reviewer and coding worker connected through the local task queue" width="100%"></p>
+<p align="center"><img src="docs/images/promo-workflow.jpeg" alt="Claudex MCP v1.6.0 — planner, reviewer and coding worker connected through the local task queue" width="100%"></p>
 
 <p align="center"><a href="README.ms.md">Bahasa Melayu</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
@@ -46,7 +46,7 @@ Both roles may run the same agent or different agents on the same machine and us
 
 ## How the handoff works
 
-<p align="center"><img src="docs/images/promo-workflow.jpeg" alt="Owner, reviewer, server and coding agent with PASSED, SEND REPORT, FAIL and NEEDS_HUMAN outcomes" width="100%"></p>
+<p align="center"><img src="docs/images/promo-hero.jpeg" alt="Owner, reviewer, server and coding agent with PASSED, SEND REPORT, FAIL and NEEDS_HUMAN outcomes" width="100%"></p>
 
 ```text
 Owner plan and decisions
