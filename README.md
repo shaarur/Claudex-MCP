@@ -4,7 +4,7 @@
 
 <p align="center"><img src="docs/images/promo-hero.jpeg" alt="Claudex MCP v1.6.0 — planner, reviewer and coding worker connected through the local task queue" width="100%"></p>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ms.md">Bahasa Melayu</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
+<p align="center"><a href="README.ms.md">Bahasa Melayu</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
 Plan · Code · Review · Repeat. Claudex MCP coordinates a planner/reviewer and a coding worker through a durable local task queue. The owner gives the plan once, follows progress in a live dashboard, and steps in only when a decision is needed.
 
