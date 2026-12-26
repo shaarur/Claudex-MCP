@@ -1,7 +1,7 @@
 {
   "name": "claudex-mcp-tools",
   "description": "Claudex MCP operator skills for state-aware work, standby, recovery, task selection and status.",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "author": {
     "name": "shaarur"
   },
